@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Build a portable Windows folder for SCUM Server Switcher.
+ * Build a portable Windows folder for SCUM MOD server Switcher.
  *
  * There is no bundler and no electron-builder here: the app is plain
  * CommonJS + ES modules, so the portable build is just Electron's runtime
@@ -118,7 +118,7 @@ function setMediumIntegrity(dir) {
 
 function writeUserGuide(dir) {
   const text = [
-    'SCUM 私服切换器  v' + PKG.version,
+    'SCUM MOD服切换器  v' + PKG.version,
     '',
     '一、第一次使用前（重要）',
     '  1. 完全退出游戏、官方启动器和各服的私服启动器。',
@@ -199,7 +199,7 @@ function writeUserGuide(dir) {
     '  - 详细说明见程序目录下的 README.md 和 docs\\玩家上手指南.md。',
     '',
     '============================================================',
-    'SCUM Server Switcher v' + PKG.version + ' - English',
+    'SCUM MOD server Switcher v' + PKG.version + ' - English',
     '============================================================',
     '',
     'BEFORE FIRST USE',
@@ -266,8 +266,51 @@ function writeUserGuide(dir) {
   fs.writeFileSync(path.join(dir, '使用说明.txt'), `\ufeff${text}`, 'utf8');
 }
 
+function patchExeResources(exe) {
+  const script = path.join(ROOT, 'scripts', 'patch-resources.ps1');
+  const icon = path.join(ROOT, 'build', 'icon.ico');
+  if (!fs.existsSync(script)) {
+    log('Warning: scripts/patch-resources.ps1 missing; exe keeps Electron metadata.');
+    return;
+  }
+  if (!fs.existsSync(icon)) {
+    log('Warning: build/icon.ico missing; exe keeps the Electron icon.');
+    return;
+  }
+  const out = execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      script,
+      '-Exe',
+      exe,
+      '-Icon',
+      icon,
+      '-FileDescription',
+      'SCUM MOD服切换器',
+      '-ProductName',
+      'SCUM MOD服切换器',
+      '-InternalName',
+      'SCUM-Switcher',
+      '-OriginalFilename',
+      'SCUM-Switcher.exe',
+      '-FileVersion',
+      PKG.version,
+      '-CompanyName',
+      'SCUM MOD server Switcher',
+      '-LegalCopyright',
+      'MIT License',
+    ],
+    { windowsHide: true, encoding: 'utf8' }
+  );
+  for (const line of out.trim().split(/\r?\n/)) log(line);
+}
+
 function main() {
-  log(`SCUM Server Switcher v${PKG.version}`);
+  log(`SCUM MOD server Switcher v${PKG.version}`);
   log(`Project: ${ROOT}`);
   log(`Output : ${OUT}`);
 
@@ -330,6 +373,7 @@ function main() {
       fs.copyFileSync(iconFile, path.join(staging, 'SCUM-Switcher.ico'));
       log('Copied app icon (SCUM-Switcher.ico).');
     }
+    patchExeResources(renamedExe);
     for (const name of ['README.md', 'README.en.md']) {
       const file = path.join(ROOT, name);
       if (fs.existsSync(file)) fs.copyFileSync(file, path.join(staging, name));

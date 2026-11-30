@@ -27,7 +27,10 @@ const { makeT } = require('../core/messages');
 app.setPath('userData', path.join(app.getPath('appData'), 'SCUM-Switcher'));
 if (process.platform === 'win32') app.setAppUserModelId('SCUM.ServerSwitcher');
 
-const ICON_FILE = path.join(__dirname, '..', 'renderer', 'assets', 'icon.png');
+// Prefer the multi-size ICO: Windows renders window/taskbar icons best from it.
+const ICON_ICO = path.join(__dirname, '..', 'renderer', 'assets', 'icon.ico');
+const ICON_PNG = path.join(__dirname, '..', 'renderer', 'assets', 'icon.png');
+const ICON_FILE = fs.existsSync(ICON_ICO) ? ICON_ICO : ICON_PNG;
 const USER_DATA = app.getPath('userData');
 const CONFIG_FILE = path.join(USER_DATA, 'config.json');
 const JOURNAL_FILE = path.join(USER_DATA, 'switch-journal.json');
@@ -348,7 +351,7 @@ function createWindow() {
           type: 'warning',
           buttons: ['OK'],
           defaultId: 0,
-          title: 'SCUM Server Switcher',
+          title: 'SCUM MOD服切换器',
           message:
             config.language === 'en'
               ? 'A switch is still running. Please wait for it to finish.'

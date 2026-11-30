@@ -1,5 +1,29 @@
 # 更新记录
 
+## v1.0.3 — 2026-11-30
+
+### 变更
+
+- 应用名称调整为更贴合用途的 **SCUM MOD服切换器**（英文 **SCUM MOD server Switcher**）。窗口标题、任务栏、exe 属性、README 和程序内文案都已同步；exe 文件名仍为 `SCUM-Switcher.exe`，目录名仍为 `SCUM-Switcher`，已有快捷方式和配置不受影响。
+
+### 修复
+
+- 修复 Windows 任务栏、任务管理器、资源管理器里显示 “Electron” 和 Electron 默认图标的问题。原因是便携包只把 `electron.exe` 改了文件名，exe 内嵌的版本资源和图标仍是 Electron 的。
+- `scripts/pack.js` 现在在改完文件名后调用 `scripts/patch-resources.ps1`，写入：
+  - 产品名 / 文件描述：`SCUM MOD服切换器`
+  - 公司名：`SCUM MOD server Switcher`
+  - 内部名 / 原始文件名：`SCUM-Switcher`
+  - 文件版本：`1.0.3`
+  - 7 个尺寸（16–256）的应用图标
+- `scripts/make-icon.ps1` 改为生成 16/24/32/48/64/128/256 多尺寸 ICO，并使用标准 32bpp DIB，避免 PNG 压缩图标在部分 GDI/旧 shell 代码里读不出来。
+- 窗口图标优先使用多尺寸 `icon.ico`（`src/renderer/assets/icon.ico`）。
+- `scripts/ResUpdater.cs` 是本机资源改写用的 P/Invoke 小助手；打包时由系统自带 `csc.exe` 编译，不引入第三方依赖。
+
+### 升级提示
+
+- 已在任务栏固定旧版的用户，升级后请取消固定再重新固定；如果名字或图标仍是旧的，重启一次资源管理器。
+- 存档、MOD、配置和历史记录都不受影响。
+
 ## 文档修正 — 2026-11-16
 
 - 修正第一次使用前的手动备份步骤：补全 `SCUM.exe`、`SCUM_Launcher.exe`、`SCUM-Win64-Shipping.exe`、`SCUM-Win64-Test.exe` 等进程；明确 `Saved.<编号>` 在 `%LocalAppData%\SCUM` 下、`~Mods.<编号>` 在 `Content` 下（不在 `Paks` 下）；`~Mods` 不存在时跳过；先建备份根目录，避免复制成 `Saved\Saved`。

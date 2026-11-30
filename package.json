@@ -1,10 +1,10 @@
 {
   "name": "scum-server-switcher",
-  "productName": "SCUM Server Switcher",
-  "version": "1.0.2",
+  "productName": "SCUM MOD server Switcher",
+  "version": "1.0.3",
   "description": "SCUM 私服配置一键切换器 / SCUM private-server profile switcher",
   "main": "src/main/main.js",
-  "author": "SCUM Server Switcher",
+  "author": "SCUM MOD server Switcher",
   "license": "MIT",
   "private": true,
   "scripts": {

@@ -1,4 +1,4 @@
-# SCUM Server Switcher (SCUM 私服切换器)
+# SCUM MOD server Switcher (SCUM MOD服切换器)
 
 [中文](README.md) | **English**
 
@@ -7,7 +7,7 @@
 Switch **saves + mods + launcher** between SCUM private servers with one click. Before switching, the app saves your current progress back to the matching server folder; if anything fails, it rolls back automatically. No more manually moving `Saved` and `~Mods`.
 
 - Platform: Windows 10 / 11 (64-bit)
-- Current version: **v1.0.2**
+- Current version: **v1.0.3**
 - Portable: unzip and run, no installer
 - Local only: no network access, no telemetry, no data uploads
 
@@ -148,7 +148,7 @@ When you first add a profile, the target folders do not have to exist:
 
 ### Option 1: Download the release package (recommended for players)
 
-1. Open **Releases** on the right side of the repository and download the latest `SCUM-Switcher-v1.0.2-win-x64.zip`.
+1. Open **Releases** on the right side of the repository and download the latest `SCUM-Switcher-v1.0.3-win-x64.zip`.
 2. Extract it to a normal folder, for example `D:\AI\SCUM-Switcher`.
 3. Double-click `SCUM-Switcher.exe`. No installation is needed.
 
@@ -571,13 +571,16 @@ SCUM-Switcher/
       css/             themes and layout
       js/app.js        UI logic
       js/i18n.js       Chinese/English strings
-      assets/icon.png  window icon
+      assets/icon.ico  window/taskbar icon (multi-size)
+      assets/icon.png  fallback window icon
     data/
       admin-commands.js  admin command reference data
   tests/              node --test unit/integration tests
   scripts/
     pack.js           portable build
-    make-icon.ps1     icon generation
+    make-icon.ps1     multi-size icon generation
+    patch-resources.ps1  writes the exe name/icon
+    ResUpdater.cs     P/Invoke helper for patch-resources
   docs/
     玩家上手指南.md    Chinese player guide
     Player-Guide-EN.md English player guide
@@ -588,11 +591,15 @@ SCUM-Switcher/
 
 ## Version and updates
 
-Current version: **v1.0.2**. Main changes:
+Current version: **v1.0.3**. Main changes:
 
+- Fixed Windows showing `Electron` and the default Electron icon in the taskbar, Task Manager and Explorer; the app now shows `SCUM MOD服切换器` / `SCUM MOD server Switcher` and its own icon.
+- The app icon now ships in 7 sizes (16–256), so taskbar and small icons stay sharp.
 - Fixed a ~45-second stall during launch verification when a profile's command-line keyword did not match the actual command line (for example the 6646 profile).
 - Launch verification now checks whether the launched PID is alive, with one fallback process scan.
 - Fixed audit findings: concurrent copy workers trampling each other after `copyDir` failure; process-list parse failures treated as "no processes" (fail-open); `.sig` files left behind when enabling mods; inability to enable mods when `~Mods` was missing; `[hidden]` overridden by theme styles; disk space checked separately for folders on the same volume; folder picker ignoring `defaultPath`; overlapping polling.
+
+> If a pinned taskbar item still shows the old name or icon after upgrading, unpin and pin it again; restart Explorer if needed.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history (Chinese).
 

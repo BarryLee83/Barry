@@ -1,4 +1,4 @@
-# SCUM 私服切换器（SCUM Server Switcher）
+# SCUM MOD服切换器（SCUM MOD server Switcher）
 
 **中文** | [English](README.en.md)
 
@@ -7,7 +7,7 @@
 在多个 SCUM 私服之间一键切换 **存档 + MOD + 启动器**。切换前自动把当前进度保存回对应编号的目录，切换失败自动回滚；不用再手动搬 `Saved` 和 `~Mods`。
 
 - 适用平台：Windows 10 / 11（64 位）
-- 当前版本：**v1.0.2**
+- 当前版本：**v1.0.3**
 - 不需要安装，解压即用
 - 只操作本地文件，不联网、不上传任何数据
 
@@ -148,7 +148,7 @@ SCUM 的存档和 MOD 都放在固定位置，游戏同一时间只认一套：
 
 ### 方式一：下载发布包（推荐给玩家）
 
-1. 打开仓库右侧的 **Releases**，下载最新版 `SCUM-Switcher-v1.0.2-win-x64.zip`。
+1. 打开仓库右侧的 **Releases**，下载最新版 `SCUM-Switcher-v1.0.3-win-x64.zip`。
 2. 解压到普通目录，例如 `D:\AI\SCUM-Switcher`。
 3. 双击 `SCUM-Switcher.exe`，不需要安装。
 
@@ -571,13 +571,16 @@ SCUM-Switcher/
       css/             主题与布局
       js/app.js        界面逻辑
       js/i18n.js       中英文文案
-      assets/icon.png  窗口图标
+      assets/icon.ico  窗口/任务栏图标（多尺寸）
+      assets/icon.png  窗口图标备用
     data/
       admin-commands.js  管理员指令参考数据
   tests/              node --test 单元/集成测试
   scripts/
     pack.js           免安装版打包
-    make-icon.ps1     生成图标
+    make-icon.ps1     生成多尺寸图标
+    patch-resources.ps1  写入 exe 的名称和图标
+    ResUpdater.cs     patch-resources 用的 P/Invoke 助手
   docs/
     玩家上手指南.md      中文玩家指南
     Player-Guide-EN.md   English player guide
@@ -588,11 +591,15 @@ SCUM-Switcher/
 
 ## 版本与更新
 
-当前版本 **v1.0.2**。主要变化：
+当前版本 **v1.0.3**。主要变化：
 
+- 修复 Windows 任务栏、任务管理器和资源管理器显示 `Electron` 名称与默认图标的问题，现在显示 `SCUM MOD服切换器` 和应用自己的图标；
+- 应用图标改为 16–256 共 7 个尺寸，任务栏和小图标更清晰；
 - 修复 6646 等配置因命令行关键字不匹配，启动验证空转约 45 秒的问题；
 - 启动验证改为 PID 存活判断 + 一次兜底进程检测；
 - 修复 copyDir 失败后在途复制并发踩踏、进程列表解析失败 fail-open、MOD 启用时 `.sig` 未恢复、`~Mods` 缺失时无法启用、`[hidden]` 被主题样式覆盖、同盘空间分开检查、文件夹选择器忽略默认路径、轮询重叠等审查发现的问题。
+
+> 升级后如果任务栏固定项还显示旧名字或旧图标，取消固定再重新固定即可；必要时重启一次资源管理器。
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 

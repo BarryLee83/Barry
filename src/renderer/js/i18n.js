@@ -4,7 +4,7 @@ export const LANGS = ['zh-CN', 'en'];
 export const THEMES = ['cyberpunk', 'apple', 'classic'];
 
 const ZH = {
-  'app.title': 'SCUM 私服切换器',
+  'app.title': 'SCUM MOD服切换器',
   'app.subtitle': '一键切换存档与 MOD',
   'app.loading': '正在读取状态…',
 
@@ -424,7 +424,7 @@ const ZH = {
   'mods.noModsProfile': '该配置不使用 MOD',
   'mods.selectProfile': '查看目标',
 
-  'onboarding.title': '欢迎使用 SCUM 私服切换器',
+  'onboarding.title': '欢迎使用 SCUM MOD服切换器',
   'onboarding.subtitle': '三步完成设置，之后一键切换',
   'onboarding.step1Title': '确认游戏路径',
   'onboarding.step1Body': '程序会自动查找 SCUM 安装目录与数据目录，也可以在设置里手动指定。',
@@ -488,7 +488,7 @@ const ZH = {
 };
 
 const EN = {
-  'app.title': 'SCUM Server Switcher',
+  'app.title': 'SCUM MOD server Switcher',
   'app.subtitle': 'One-click saves & mods',
   'app.loading': 'Loading…',
 
@@ -908,7 +908,7 @@ const EN = {
   'mods.noModsProfile': 'This profile uses no mods',
   'mods.selectProfile': 'View target',
 
-  'onboarding.title': 'Welcome to SCUM Server Switcher',
+  'onboarding.title': 'Welcome to SCUM MOD server Switcher',
   'onboarding.subtitle': 'Three steps to set up, then switch with one click',
   'onboarding.step1Title': 'Confirm the game paths',
   'onboarding.step1Body': 'The app finds your SCUM install and data folders automatically; you can also set them in Settings.',
