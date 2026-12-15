@@ -259,3 +259,82 @@ test('detectFromList reports launchers and the SCUM game process', () => {
   assert.strictEqual(state.games.length, 1);
   assert.strictEqual(state.games[0].pid, 20);
 });
+
+test('detectFromList includes launcher child processes', () => {
+  const config = {
+    profiles: [{ id: '6646', exePath: 'C:\\L\\SCUMLauncher.exe', commandLineKeyword: '' }],
+  };
+  const paths = { gameRoot: 'E:\\SteamLibrary\\steamapps\\common\\SCUM' };
+  const procs = [
+    { pid: 100, parentPid: 1, name: 'SCUMLauncher.exe', exePath: 'C:\\L\\SCUMLauncher.exe', commandLine: '' },
+    { pid: 101, parentPid: 100, name: 'LauncherCore.exe', exePath: 'C:\\L\\Data\\Runtime\\LauncherCore.exe', commandLine: '' },
+    { pid: 102, parentPid: 101, name: 'QtWorker.exe', exePath: 'C:\\L\\Data\\Runtime\\QtWorker.exe', commandLine: '' },
+    { pid: 200, parentPid: 1, name: 'notepad.exe', exePath: 'C:\\Windows\\notepad.exe', commandLine: '' },
+  ];
+  const state = detectFromList(config, paths, procs);
+  assert.deepStrictEqual(state.launchers.map((l) => l.pid).sort((a, b) => a - b), [100, 101, 102]);
+  assert.strictEqual(state.launchers.find((l) => l.pid === 100).child, false);
+  assert.strictEqual(state.launchers.find((l) => l.pid === 101).child, true);
+  assert.strictEqual(state.launchers.find((l) => l.pid === 102).child, true);
+});
+
+test('detectFromList ignores Steam platform client processes', () => {
+  const config = {
+    profiles: [
+      { id: '0315', exePath: 'C:\\Program Files (x86)\\Steam\\steam.exe', commandLineKeyword: '' },
+      { id: '6646', exePath: 'C:\\L\\SCUMLauncher.exe', commandLineKeyword: '' },
+    ],
+  };
+  const paths = { gameRoot: 'E:\\SteamLibrary\\steamapps\\common\\SCUM' };
+  const procs = [
+    { pid: 10, parentPid: 1, name: 'steam.exe', exePath: 'C:\\Program Files (x86)\\Steam\\steam.exe', commandLine: '' },
+    { pid: 11, parentPid: 10, name: 'steamwebhelper.exe', exePath: 'C:\\Program Files (x86)\\Steam\\bin\\steamwebhelper.exe', commandLine: '' },
+  ];
+  const state = detectFromList(config, paths, procs);
+  assert.strictEqual(state.launchers.length, 0);
+  assert.strictEqual(state.detectedProfileId, null);
+});
+
+test('detectFromList finds an orphaned launcher child after its parent exited', () => {
+  const config = {
+    profiles: [{ id: '6646', exePath: 'C:\\L\\SCUMLauncher.exe', commandLineKeyword: '' }],
+  };
+  const paths = { gameRoot: 'E:\\SteamLibrary\\steamapps\\common\\SCUM' };
+  const procs = [
+    // Parent PID 27940 is no longer running (the bootstrap already exited).
+    { pid: 300, parentPid: 27940, name: 'LauncherCore.exe', exePath: 'C:\\L\\Data\\Runtime\\LauncherCore.exe', commandLine: '' },
+    { pid: 301, parentPid: 1, name: 'other.exe', exePath: 'C:\\Other\\other.exe', commandLine: '' },
+  ];
+  const state = detectFromList(config, paths, procs);
+  assert.deepStrictEqual(state.launchers.map((l) => l.pid), [300]);
+  assert.strictEqual(state.launchers[0].child, true);
+  assert.strictEqual(state.launchers[0].orphan, true);
+});
+
+test('closing a launcher closes its child processes first', async () => {
+  const env = setup('copy');
+  let remaining = [
+    { profileId: '0509', pid: 100, rootPid: 100, child: false, name: 'SCUMLauncher.exe', exePath: 'C:\\L\\SCUMLauncher.exe' },
+    { profileId: '0509', pid: 101, rootPid: 100, child: true, name: 'LauncherCore.exe', exePath: 'C:\\L\\Data\\Runtime\\LauncherCore.exe' },
+  ];
+  const calls = [];
+  const proc = fakeProc({
+    detect: async () => ({ launchers: remaining.slice(), games: [], detectedProfileId: '0509' }),
+    killProcess: async (pid) => {
+      calls.push(['kill', pid]);
+      remaining = remaining.filter((l) => l.pid !== pid);
+      return { closed: true, forced: true };
+    },
+    closeProcess: async (pid) => {
+      calls.push(['close', pid]);
+      remaining = remaining.filter((l) => l.pid !== pid);
+      return { closed: true };
+    },
+  });
+  const result = await run(env, '0509', '8805', {}, proc);
+  assert.strictEqual(result.ok, true, result.message);
+  assert.deepStrictEqual(calls, [
+    ['kill', 101],
+    ['close', 100],
+  ]);
+});

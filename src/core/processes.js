@@ -7,6 +7,14 @@ const { normPath, isSubPath } = require('./fsx');
 
 const PS = 'powershell.exe';
 const GAME_NAMES = new Set(['scum.exe', 'scum-win64-shipping.exe', 'scum-win64-test.exe']);
+// Steam and its helpers run in the background all the time. They are not
+// server launchers: treating them as one makes the wrong profile look active
+// and gets Steam force-closed on every switch.
+const PLATFORM_CLIENT_NAMES = new Set(['steam.exe', 'steamwebhelper.exe']);
+
+function isPlatformClient(exePath) {
+  return PLATFORM_CLIENT_NAMES.has(path.basename(String(exePath || '')).toLowerCase());
+}
 
 function psQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
@@ -70,13 +78,14 @@ function parseJsonArray(text) {
 
 async function listProcesses() {
   const script = `
-$procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, Name, ExecutablePath, CommandLine)
+$procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine)
 ConvertTo-Json -InputObject $procs -Compress -Depth 3
 `;
   const out = await runPS(script);
   return parseJsonArray(out)
     .map((p) => ({
       pid: Number(p.ProcessId),
+      parentPid: Number(p.ParentProcessId) || 0,
       name: String(p.Name || ''),
       exePath: String(p.ExecutablePath || ''),
       commandLine: String(p.CommandLine || ''),
@@ -101,17 +110,107 @@ function isGameProcess(proc, paths) {
   return false;
 }
 
+// Map every process in the tree to the launcher PID it descends from.
+// Launchers are often bootstrappers (SCUMLauncher.exe starts
+// Data\Runtime\LauncherCore.exe); killing only the bootstrapper leaves the
+// real launcher window running, and the next switch replaces files while it
+// is still open.
+function collectProcessTree(rootPids, procs) {
+  const byParent = new Map();
+  for (const p of procs) {
+    if (!p.parentPid) continue;
+    if (!byParent.has(p.parentPid)) byParent.set(p.parentPid, []);
+    byParent.get(p.parentPid).push(p);
+  }
+  const roots = new Map();
+  const queue = [];
+  for (const pid of rootPids) {
+    if (!roots.has(pid)) {
+      roots.set(pid, pid);
+      queue.push(pid);
+    }
+  }
+  while (queue.length) {
+    const pid = queue.shift();
+    const rootPid = roots.get(pid);
+    for (const child of byParent.get(pid) || []) {
+      if (roots.has(child.pid)) continue;
+      roots.set(child.pid, rootPid);
+      queue.push(child.pid);
+    }
+  }
+  return roots;
+}
+
+// Orphaned children: a bootstrapper may already have exited, leaving its real
+// UI process (for example Data\Runtime\LauncherCore.exe) with a dead parent.
+// Match those only inside the launcher's own folder and never in a broad
+// system directory, so unrelated apps are not touched.
+const SYSTEM_DIRS = new Set([
+  'c:\\',
+  'c:\\windows',
+  'c:\\program files',
+  'c:\\program files (x86)',
+  'c:\\programdata',
+]);
+
+function isOrphanedLauncherChild(profile, proc, procs) {
+  if (!profile.exePath || !proc.exePath) return false;
+  const launcherDir = path.dirname(profile.exePath);
+  if (!isSubPath(launcherDir, proc.exePath)) return false;
+  if (SYSTEM_DIRS.has(normPath(launcherDir))) return false;
+  return !procs.some((p) => p.pid === proc.parentPid);
+}
+
 function detectFromList(config, paths, procs) {
   const launchers = [];
+  const seen = new Set();
   for (const profile of config.profiles || []) {
+    if (isPlatformClient(profile.exePath)) continue;
     const matches = procs.filter((p) => profileMatchesProcess(profile, p));
-    for (const m of matches) {
+    const tree = collectProcessTree(matches.map((m) => m.pid), procs);
+    for (const [pid, rootPid] of tree) {
+      if (seen.has(pid)) continue;
+      const proc = procs.find((p) => p.pid === pid);
+      if (!proc) continue;
+      // A launcher may spawn the game itself; the game is handled separately.
+      if (isGameProcess(proc, paths)) continue;
+      seen.add(pid);
       launchers.push({
         profileId: profile.id,
-        pid: m.pid,
-        name: m.name,
-        exePath: m.exePath,
-        commandLine: m.commandLine,
+        pid,
+        rootPid,
+        child: pid !== rootPid,
+        name: proc.name,
+        exePath: proc.exePath,
+        commandLine: proc.commandLine,
+      });
+    }
+
+  }
+
+  // Deepest launcher folder first, so an orphan under
+  // Desktop\SCUM\6646mod启动器\... belongs to 6646 rather than to a profile
+  // whose launcher sits in the shared Desktop\SCUM folder.
+  const byDepth = (config.profiles || [])
+    .filter((p) => p.exePath && !isPlatformClient(p.exePath))
+    .slice()
+    .sort((a, b) => path.dirname(b.exePath).length - path.dirname(a.exePath).length);
+  for (const profile of byDepth) {
+    for (const proc of procs) {
+      if (seen.has(proc.pid)) continue;
+      if (!isOrphanedLauncherChild(profile, proc, procs)) continue;
+      if (isGameProcess(proc, paths)) continue;
+      seen.add(proc.pid);
+      launchers.push({
+        profileId: profile.id,
+        pid: proc.pid,
+        rootPid: proc.parentPid,
+        child: true,
+        orphan: true,
+        name: proc.name,
+        exePath: proc.exePath,
+        commandLine: proc.commandLine,
       });
     }
   }
@@ -160,18 +259,20 @@ async function closeProcess(pid, options = {}) {
   const graceMs = options.graceMs ?? 4000;
   if (!isPidAlive(pid)) return { closed: true, forced: false, alreadyClosed: true };
   // Graceful attempt: taskkill without /F posts WM_CLOSE for GUI apps.
-  await runTaskkill(['/PID', String(pid)]);
+  // /T also covers child processes; bootstrapper launchers keep their real UI
+  // in a child (for example SCUMLauncher.exe -> Data\Runtime\LauncherCore.exe).
+  await runTaskkill(['/T', '/PID', String(pid)]);
   if (await waitForExit(pid, graceMs)) return { closed: true, forced: false };
-  await runTaskkill(['/F', '/PID', String(pid)]);
+  await runTaskkill(['/F', '/T', '/PID', String(pid)]);
   const closed = await waitForExit(pid, 4000);
   return { closed, forced: true };
 }
 
 async function killProcess(pid) {
   if (!isPidAlive(pid)) return { closed: true, alreadyClosed: true };
-  await runTaskkill(['/F', '/PID', String(pid)]);
+  await runTaskkill(['/F', '/T', '/PID', String(pid)]);
   const closed = await waitForExit(pid, 4000);
-  return { closed };
+  return { closed, forced: true };
 }
 
 async function launchProcess(exePath, args = '', workDir = '') {

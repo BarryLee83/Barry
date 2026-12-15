@@ -7,7 +7,7 @@
 Switch **saves + mods + launcher** between SCUM private servers with one click. Before switching, the app saves your current progress back to the matching server folder; if anything fails, it rolls back automatically. No more manually moving `Saved` and `~Mods`.
 
 - Platform: Windows 10 / 11 (64-bit)
-- Current version: **v1.0.3**
+- Current version: **v1.0.4**
 - Portable: unzip and run, no installer
 - Local only: no network access, no telemetry, no data uploads
 
@@ -148,7 +148,7 @@ When you first add a profile, the target folders do not have to exist:
 
 ### Option 1: Download the release package (recommended for players)
 
-1. Open **Releases** on the right side of the repository and download the latest `SCUM-Switcher-v1.0.3-win-x64.zip`.
+1. Open **Releases** on the right side of the repository and download the latest `SCUM-Switcher-v1.0.4-win-x64.zip`.
 2. Extract it to a normal folder, for example `D:\AI\SCUM-Switcher`.
 3. Double-click `SCUM-Switcher.exe`. No installation is needed.
 
@@ -206,6 +206,8 @@ If the app cannot tell which server is currently active from running processes, 
 ---
 
 ## Daily switching
+
+When the app opens, the **currently active profile** is selected by default and the primary button is **Launch current only**: it starts that server's launcher without switching saves or mods, so the switcher can double as a daily launcher. To switch servers, pick the target on the left (the primary button becomes **Switch to this profile**), then follow the steps below.
 
 1. Fully exit the game. The switcher detects it; if the game is running, it blocks or asks first.
 2. Select the target server on the left.
@@ -591,8 +593,11 @@ SCUM-Switcher/
 
 ## Version and updates
 
-Current version: **v1.0.3**. Main changes:
+Current version: **v1.0.4**. Main changes:
 
+- The app now opens with the currently active profile selected; in that state the primary button is **Launch current only**, which starts the active server's launcher without switching saves or mods — handy for daily use.
+- Fixed bootstrapper launchers (for example 6646's `SCUMLauncher.exe` starting `LauncherCore.exe`) leaving the real UI process running; the launcher's child processes are now force-closed too.
+- Steam (`steam.exe` / `steamwebhelper.exe`) is no longer treated as a server launcher, so the always-running Steam client cannot be mistaken for the active profile or closed during a switch.
 - Fixed Windows showing `Electron` and the default Electron icon in the taskbar, Task Manager and Explorer; the app now shows `SCUM MOD服切换器` / `SCUM MOD server Switcher` and its own icon.
 - The app icon now ships in 7 sizes (16–256), so taskbar and small icons stay sharp.
 - Fixed a ~45-second stall during launch verification when a profile's command-line keyword did not match the actual command line (for example the 6646 profile).

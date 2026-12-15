@@ -383,10 +383,13 @@ async function runSwitch(input) {
     const launcherPids = Array.from(new Set((currentState.launchers || []).map((l) => l.pid)));
     if (launcherPids.length) {
       log('log.launcher_scan', { count: launcherPids.length });
-      for (const l of currentState.launchers) {
+      // Close child processes first (a bootstrapper's real UI lives there),
+      // then the configured launcher itself.
+      const ordered = [...currentState.launchers].sort((a, b) => Number(b.child) - Number(a.child));
+      for (const l of ordered) {
         checkAbort();
         log('log.close_launcher', { name: l.name || l.exePath, pid: l.pid });
-        const res = await proc.closeProcess(l.pid);
+        const res = l.child ? await proc.killProcess(l.pid) : await proc.closeProcess(l.pid);
         if (!res.closed) {
           throw fail('LAUNCHER_CLOSE_FAILED', t('err.launcher_close_failed', { pids: l.pid }));
         }

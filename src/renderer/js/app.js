@@ -421,8 +421,11 @@ function chooseSelected() {
     return;
   }
   if (ui.selectedId && state.profiles.some((p) => p.id === ui.selectedId)) return;
+  // Default to the currently active profile: the switcher doubles as a daily
+  // launcher, so the active server should be selected when the app opens.
   const current = state.current ? state.current.profileId : null;
-  const candidate = state.profiles.find((p) => p.id !== current) || state.profiles[0];
+  const candidate =
+    (current && state.profiles.find((p) => p.id === current)) || state.profiles[0];
   ui.selectedId = candidate ? candidate.id : null;
 }
 
@@ -439,6 +442,7 @@ function renderAll() {
   renderFooter();
   els.btnChangeCurrent.textContent = t('switch.changeCurrent');
   els.btnLaunchCurrent.textContent = t('switch.launchCurrent');
+  els.btnLaunchCurrent.title = t('switch.launchCurrentHint');
 }
 
 function renderPills() {
@@ -772,9 +776,16 @@ function renderSwitchButton() {
   else label = t('switch.button');
 
   els.btnSwitch.disabled = ui.switching || !target || same || invalidPaths;
+  // When the selected profile is the active one there is nothing to switch:
+  // give the primary slot to "launch current" instead of a disabled button.
+  els.btnSwitch.hidden = same;
   els.btnSwitch.querySelector('.switch-label').textContent = label;
 
-  els.btnLaunchCurrent.hidden = !cur || ui.switching;
+  const canLaunch = !!cur && !ui.switching;
+  els.btnLaunchCurrent.hidden = !canLaunch;
+  els.btnLaunchCurrent.disabled = !canLaunch;
+  els.btnLaunchCurrent.classList.toggle('primary', same);
+  els.btnLaunchCurrent.classList.toggle('xl', same);
   els.btnChangeCurrent.hidden = !state.profiles.length || ui.switching;
   els.profileList.style.pointerEvents = ui.switching ? 'none' : '';
   els.btnAddProfile.disabled = ui.switching;
