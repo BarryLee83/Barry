@@ -1,7 +1,9 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const fsx = require('./fsx');
+const extras = require('./extras');
 const journalLib = require('./journal');
 const rollbackLib = require('./rollback');
 const processes = require('./processes');
@@ -100,10 +102,23 @@ async function precheck({ config, paths, fromId, toId, options, proc, t }) {
   const fromSavedExists = await fsx.exists(paths.savedProfile(fromId));
   const targetSaved = paths.savedProfile(toId);
   const targetSavedExists = await fsx.exists(targetSaved);
+  const targetMods = paths.modsProfile(toId);
+  const targetModsExists = await fsx.exists(targetMods);
+  const noMods = !!options.noMods || !!to.noMods;
+
+  // A profile with neither archive has never been used: create both empty
+  // folders automatically instead of interrupting the first switch with
+  // "missing save / missing mods" dialogs.
+  const brandNewProfile = !targetSavedExists && !targetModsExists;
+  const targetSavedEmpty = targetSavedExists ? await fsx.isDirEmpty(targetSaved).catch(() => false) : true;
+  const targetModsEmpty = targetModsExists ? await fsx.isDirEmpty(targetMods).catch(() => false) : true;
+  const firstUse = brandNewProfile || (targetSavedEmpty && targetModsEmpty);
 
   let savedPlan;
   if (targetSavedExists) {
     savedPlan = { mode: 'existing', path: targetSaved };
+  } else if (brandNewProfile) {
+    savedPlan = { mode: 'empty', path: targetSaved, autoCreated: true };
   } else if (options.createEmptySaved) {
     savedPlan = { mode: 'empty', path: targetSaved };
   } else if (options.cloneCurrent) {
@@ -116,10 +131,8 @@ async function precheck({ config, paths, fromId, toId, options, proc, t }) {
     );
   }
 
-  const targetMods = paths.modsProfile(toId);
-  const targetModsExists = await fsx.exists(targetMods);
-  const noMods = !!options.noMods || !!to.noMods;
-  if (!targetModsExists && !noMods) {
+  const createEmptyMods = brandNewProfile && !targetModsExists;
+  if (!targetModsExists && !noMods && !createEmptyMods) {
     throw fail('TARGET_MODS_MISSING', t('err.target_mods_missing', { path: targetMods }), {
       path: targetMods,
     });
@@ -143,7 +156,12 @@ async function precheck({ config, paths, fromId, toId, options, proc, t }) {
   } else if (savedPlan.mode === 'existing' && config.mode === 'copy') {
     savedNeed = targetSavedSize.bytes;
   }
-  const modsNeed = config.mode === 'copy' ? targetModsSize.bytes : 0;
+  const targetExtras = paths.addProfile ? paths.addProfile(toId) : '';
+  const targetExtrasSize =
+    targetExtras && (await fsx.exists(targetExtras)) ? await fsx.statDir(targetExtras) : { files: 0, bytes: 0 };
+  // Extras are always copied back from ~Add.<id>, even in junction mode.
+  const modsNeed =
+    (config.mode === 'copy' ? targetModsSize.bytes : 0) + targetExtrasSize.bytes;
   // Saved and ~Mods often live on the same drive. Check the combined demand
   // per volume, otherwise two individually-passing checks can still overfill it.
   const needByVolume = new Map();
@@ -198,6 +216,8 @@ async function precheck({ config, paths, fromId, toId, options, proc, t }) {
     targetModsExists,
     targetModsSize,
     noMods,
+    createEmptyMods,
+    firstUse,
     mode: config.mode,
   };
 }
@@ -340,6 +360,116 @@ async function runSwitch(input) {
     log(logKey, params);
   };
 
+  const scumDir = paths.scumDir || '';
+  const addDirFor = (id) => (paths.addProfile ? paths.addProfile(id) : '');
+
+  // Move the source profile's extra game-folder items to Content\~Add.<id>
+  // so the next server starts with a clean game folder.
+  const stashExtras = async (profile, profileId) => {
+    if (!scumDir || !paths.contentDir) return;
+    const archiveDir = addDirFor(profileId);
+    if (!archiveDir) return;
+    const candidates = await extras.detectExtras(scumDir, profile);
+    const manifest = await extras.readManifest(archiveDir);
+    const candidateKeys = new Set(candidates.map((r) => r.toLowerCase()));
+    const nextManifest = [];
+    const nextKeys = new Set();
+    let touched = false;
+
+    // Archived entries that no longer exist live are stale and go to trash.
+    for (const rel of manifest) {
+      const key = rel.toLowerCase();
+      if (candidateKeys.has(key)) {
+        nextKeys.add(key);
+        nextManifest.push(rel);
+        continue;
+      }
+      const archived = path.join(archiveDir, rel);
+      if (await fsx.exists(archived)) {
+        moveToTrash(archived, paths.modsTrash, path.basename(archived));
+        touched = true;
+        log('log.add_prune', { path: rel });
+      }
+    }
+
+    for (const rel of candidates) {
+      checkAbort();
+      const live = extras.livePathFor(scumDir, rel);
+      if (!(await fsx.exists(live))) continue;
+      if (await fsx.isLink(live)) {
+        const target = fsx.readLinkSync(live);
+        const action = beginAction({ kind: 'junction-removed', path: live, target });
+        fsx.removeJunctionSync(live);
+        finishAction(action);
+        log('log.add_junction', { path: rel });
+        touched = true;
+        continue;
+      }
+      const archived = path.join(archiveDir, rel);
+      if (await fsx.exists(archived)) {
+        moveToTrash(archived, paths.modsTrash, path.basename(archived));
+      }
+      const action = beginAction({ kind: 'move', from: live, to: archived });
+      await fsx.rename(live, archived);
+      finishAction(action);
+      const key = rel.toLowerCase();
+      if (!nextKeys.has(key)) {
+        nextKeys.add(key);
+        nextManifest.push(rel);
+      }
+      touched = true;
+      log('log.stash_add', { path: rel, id: profileId });
+    }
+
+    if (touched) {
+      if (nextManifest.length) {
+        await extras.writeManifest(archiveDir, nextManifest);
+        log('log.stash_add_done', { id: profileId, count: nextManifest.length });
+      } else {
+        await extras.clearManifest(archiveDir);
+      }
+    }
+  };
+
+  // Copy the target profile's archived extras back into the game folder.
+  const restoreExtras = async (profile) => {
+    if (!scumDir) return;
+    const profileId = profile.id;
+    const archiveDir = addDirFor(profileId);
+    if (!archiveDir || !(await fsx.exists(archiveDir))) return;
+    let manifest = await extras.readManifest(archiveDir);
+    if (!manifest.length) manifest = await extras.listArchiveEntries(archiveDir);
+    const existing = [];
+    for (const rel of manifest) {
+      if (await fsx.exists(path.join(archiveDir, rel))) existing.push(rel);
+    }
+    if (!existing.length) return;
+    log('log.load_add', { id: profileId, count: existing.length });
+    for (const rel of existing) {
+      checkAbort();
+      const src = path.join(archiveDir, rel);
+      const dst = extras.livePathFor(scumDir, rel);
+      if (await fsx.exists(dst)) {
+        throw fail('TARGET_EXISTS', t('err.target_exists', { path: dst }), { path: dst });
+      }
+      const st = await fs.promises.lstat(fsx.longPath(src));
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        const action = beginAction({ kind: 'copy', from: src, to: dst });
+        await copyWithProgress(src, dst, 'load-mods');
+        finishAction(action);
+      } else if (st.isFile()) {
+        fsx.mkdirpSync(path.dirname(dst));
+        const action = beginAction({ kind: 'copy', from: src, to: dst });
+        await fs.promises.copyFile(fsx.longPath(src), fsx.longPath(dst));
+        finishAction(action);
+      } else {
+        continue;
+      }
+      log('log.load_add_item', { path: rel, id: profileId });
+    }
+  };
+
   try {
     emit('precheck', 'start', 'log.precheck_start');
     log('log.precheck_start');
@@ -450,7 +580,7 @@ async function runSwitch(input) {
       const action = beginAction({ kind: 'mkdir', path: plan.targetSaved });
       fsx.mkdirpSync(plan.targetSaved);
       finishAction(action);
-      log('log.load_saved_empty', { id: toId });
+      log(plan.savedPlan.autoCreated ? 'log.auto_create_saved' : 'log.load_saved_empty', { id: toId });
     } else if (plan.savedPlan.mode === 'clone') {
       checkAbort();
       if (plan.cloneSource && (await fsx.exists(plan.cloneSource))) {
@@ -490,12 +620,19 @@ async function runSwitch(input) {
       junctionLogKey: 'log.stash_mods_junction',
       skipLogKey: 'log.stash_mods_skip',
     });
+    await stashExtras(plan.from, fromId);
     emit('stash-mods', 'done', 'log.stash_mods', { id: fromId });
 
     // 6) Load target mods (or intentionally leave none).
     setPhase('load-mods');
     emit('load-mods', 'start', 'step.load-mods');
     checkAbort();
+    if (plan.createEmptyMods && !(await fsx.exists(plan.targetMods))) {
+      const action = beginAction({ kind: 'mkdir', path: plan.targetMods });
+      fsx.mkdirpSync(plan.targetMods);
+      finishAction(action);
+      log('log.auto_create_mods', { id: toId });
+    }
     if (plan.noMods) {
       log('log.no_mods');
       if (await fsx.exists(paths.modsLive)) {
@@ -514,6 +651,7 @@ async function runSwitch(input) {
         params: { id: toId },
       });
     }
+    await restoreExtras(plan.to);
     emit('load-mods', 'done', 'log.load_mods', { id: toId });
 
     // 7) Verify.
@@ -586,7 +724,10 @@ async function runSwitch(input) {
     setPhase('launch');
     emit('launch', 'start', 'step.launch');
     let launchResult = { ok: false, skipped: false };
-    if (plan.to.exePath) {
+    if (options.skipLaunch) {
+      launchResult = { ok: false, skipped: true };
+      log('log.launch_skipped_prepare');
+    } else if (plan.to.exePath) {
       log('log.launch', { name: plan.to.name || path.basename(plan.to.exePath) });
       try {
         const launched = await launchFn(
@@ -626,6 +767,7 @@ async function runSwitch(input) {
       log('log.launch_skipped', {}, 'warn');
     }
     emit('launch', 'done', 'step.launch');
+    if (plan.firstUse && !options.skipLaunch) log('log.first_use_tip', { id: toId });
 
     config.activeProfileId = toId;
     config.activeSource = launchResult.ok ? 'launched' : 'manual';

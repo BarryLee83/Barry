@@ -12,9 +12,13 @@ const {
   buildPaths,
   discoverExistingIds,
   mergeDiscoveredProfiles,
+  archiveFoldersForIds,
   isValidProfileId,
 } = require('../core/config');
 const { runSwitch } = require('../core/switcher');
+const modmatch = require('../core/modmatch');
+const firstrun = require('../core/firstrun');
+const { detectSteamExe } = require('../core/steam');
 const { loadJournal, clearJournal, readHistory } = require('../core/journal');
 const { rollbackJournal } = require('../core/rollback');
 const processes = require('../core/processes');
@@ -129,7 +133,7 @@ function detectScumDataDir() {
   return p;
 }
 
-function initializeConfig() {
+async function initializeConfig() {
   const loaded = loadConfig(CONFIG_FILE);
   config = loaded.config;
   let changed = false;
@@ -150,10 +154,30 @@ function initializeConfig() {
   }
 
   const paths = buildPaths(config);
+
+  // First run of the switcher: Saved.default is the marker. Create the
+  // "SCUM default" no-mods baseline (handled by core/firstrun.js).
+  let defaultCreated = false;
+  const fr = await firstrun.ensureDefaultProfile(paths, config, { steamExe: detectSteamExe() });
+  if (fr.created) {
+    defaultCreated = true;
+    changed = true;
+    logLine('info', 'First run: created SCUM default (Saved.default backup, empty ~Mods.default).');
+  } else if (fr.error) {
+    logLine('error', `Failed to create SCUM default: ${fr.error.message}`);
+  }
+
   const discovered = discoverExistingIds(paths);
   if (!loaded.existed || (!config.profiles.length && discovered.length)) {
     const added = mergeDiscoveredProfiles(config, discovered);
     if (added) changed = true;
+  }
+  if (defaultCreated) {
+    const hasOther = config.profiles.some((p) => p.id.toLowerCase() !== 'default');
+    if (!hasOther) {
+      config.initialProfilePending = true;
+      changed = true;
+    }
   }
 
   if (changed || !loaded.existed) {
@@ -189,22 +213,40 @@ async function detectProcesses(force = false) {
   return detectedCache;
 }
 
-function profileInfo(detected) {
+async function profileInfo(detected) {
   const paths = getPaths();
-  return config.profiles.map((p) => {
+  const list = [];
+  for (const p of config.profiles) {
     const savedPath = paths.savedProfile(p.id);
     const modsPath = paths.modsProfile(p.id);
     const running = (detected.launchers || []).filter((l) => l.profileId === p.id).map((l) => l.pid);
-    return {
+    const savedExists = savedPath ? fsx.existsSync(savedPath) : false;
+    const modsExists = modsPath ? fsx.existsSync(modsPath) : false;
+    let savedEmpty = true;
+    let modsEmpty = true;
+    try {
+      if (savedExists) savedEmpty = await fsx.isDirEmpty(savedPath);
+    } catch {
+      savedEmpty = false;
+    }
+    try {
+      if (modsExists) modsEmpty = await fsx.isDirEmpty(modsPath);
+    } catch {
+      modsEmpty = false;
+    }
+    list.push({
       ...p,
       savedPath,
-      savedExists: fsx.existsSync(savedPath),
+      savedExists,
+      savedEmpty,
       modsPath,
-      modsExists: fsx.existsSync(modsPath),
+      modsExists,
+      modsEmpty,
       launcherExists: p.exePath ? fs.existsSync(p.exePath) : null,
       runningPids: running,
-    };
-  });
+    });
+  }
+  return list;
 }
 
 async function buildState(forceDetect = false) {
@@ -254,7 +296,7 @@ async function buildState(forceDetect = false) {
     detected,
     gameRootValid,
     dataDirValid,
-    profiles: profileInfo(detected),
+    profiles: await profileInfo(detected),
     discoveries: discoverExistingIds(paths).filter(
       (d) => !config.profiles.some((p) => p.id.toLowerCase() === d.id.toLowerCase())
     ),
@@ -279,6 +321,7 @@ function sanitizeSwitchOptions(raw) {
     cloneCurrent: !!o.cloneCurrent,
     noMods: !!o.noMods,
     forceKillGame: !!o.forceKillGame,
+    skipLaunch: !!o.skipLaunch,
   };
 }
 
@@ -391,7 +434,7 @@ function startPolling() {
       send('state:detected', {
         detected,
         current: determineCurrent(detected),
-        profiles: profileInfo(detected),
+        profiles: await profileInfo(detected),
       });
     } catch {
       /* ignore polling errors */
@@ -444,12 +487,17 @@ function setupIpc() {
     const signal = { aborted: false };
     switchState = { signal, startedAt: Date.now() };
     try {
+      const rawOptions = payload.options || {};
+      const finalActiveId =
+        typeof rawOptions.finalActiveProfileId === 'string' && isValidProfileId(rawOptions.finalActiveProfileId)
+          ? rawOptions.finalActiveProfileId
+          : null;
       const result = await runSwitch({
         config,
         paths: getPaths(),
         fromId,
         toId,
-        options: sanitizeSwitchOptions(payload.options),
+        options: sanitizeSwitchOptions(rawOptions),
         journalFile: JOURNAL_FILE,
         signal,
         t: makeT(config.language),
@@ -459,6 +507,13 @@ function setupIpc() {
           logLine(entry.level || 'info', entry.message || '');
         },
       });
+
+      // When creating a new profile we switch the live files to the "default"
+      // template but mark the newly created profile as active.
+      if (result.ok && finalActiveId && config.profiles.some((p) => p.id === finalActiveId)) {
+        config.activeProfileId = finalActiveId;
+        config.activeSource = 'manual';
+      }
 
       try {
         config = saveConfig(CONFIG_FILE, config);
@@ -497,6 +552,12 @@ function setupIpc() {
     return { ok: true, config, state: await buildState(true) };
   });
 
+  handle('current:matchMods', async () => {
+    const paths = getPaths();
+    const info = await modmatch.matchLiveMods(paths, config.profiles);
+    return { ok: true, ...info };
+  });
+
   handle('current:set', async (_event, profileId) => {
     if (profileId && !config.profiles.some((p) => p.id === profileId)) {
       return { ok: false, message: 'Unknown profile' };
@@ -523,7 +584,60 @@ function setupIpc() {
       workDir: String((raw && raw.workDir) || ''),
       commandLineKeyword: String((raw && raw.commandLineKeyword) || ''),
       noMods: !!(raw && raw.noMods),
+      extraPaths: Array.isArray(raw && raw.extraPaths) ? raw.extraPaths : [],
     });
+    // First-use friendliness: create both archive folders right away so a
+    // new profile is ready to switch to without missing-folder dialogs.
+    try {
+      const paths = getPaths();
+      const savedDir = paths.savedProfile(id);
+      const modsDir = paths.modsProfile(id);
+      if (savedDir) fsx.mkdirpSync(savedDir);
+      if (modsDir) fsx.mkdirpSync(modsDir);
+    } catch (err) {
+      logLine('warn', `Could not create archive folders for ${id}: ${err.message}`);
+    }
+    config.initialProfilePending = false;
+    config = saveConfig(CONFIG_FILE, config);
+    return { ok: true, config, state: await buildState(true) };
+  });
+
+  handle('profile:adopt', async (_event, raw) => {
+    const id = String((raw && raw.id) || '').trim();
+    const name = String((raw && raw.name) || '').trim().slice(0, 60);
+    const isEn = config.language === 'en';
+    if (!name) {
+      return { ok: false, code: 'NAME_REQUIRED', message: isEn ? 'Please enter a name' : '请填写名称' };
+    }
+    if (!isValidProfileId(id)) {
+      return { ok: false, code: 'INVALID_ID', message: isEn ? 'ID may only contain letters, digits, _ and -' : '编号只能包含字母、数字、_ 和 -' };
+    }
+    if (id.toLowerCase() === 'default' || config.profiles.some((p) => p.id.toLowerCase() === id.toLowerCase())) {
+      return { ok: false, code: 'DUPLICATE_ID', message: isEn ? 'This ID already exists' : '该编号已存在' };
+    }
+    const paths = getPaths();
+    if (!paths.scumDataDir || !paths.contentDir) {
+      return { ok: false, code: 'NO_PATHS', message: isEn ? 'Game paths are not configured' : '游戏路径尚未配置' };
+    }
+    try {
+      await firstrun.adoptCurrentProfile({ paths, config, id });
+    } catch (err) {
+      logLine('error', `profile:adopt failed: ${err.message}`);
+      return { ok: false, code: 'ADOPT_FAILED', message: err.message };
+    }
+    config.profiles.push({
+      id,
+      name,
+      exePath: '',
+      args: '',
+      workDir: '',
+      commandLineKeyword: '',
+      noMods: false,
+      extraPaths: [],
+    });
+    config.activeProfileId = id;
+    config.activeSource = 'manual';
+    config.initialProfilePending = false;
     config = saveConfig(CONFIG_FILE, config);
     return { ok: true, config, state: await buildState(true) };
   });
@@ -536,11 +650,21 @@ function setupIpc() {
       if (typeof patch[key] === 'string') profile[key] = patch[key].replace(/[\r\n]+/g, ' ').trim();
     }
     if (typeof patch.noMods === 'boolean') profile.noMods = patch.noMods;
+    if (Array.isArray(patch.extraPaths)) profile.extraPaths = patch.extraPaths;
     config = saveConfig(CONFIG_FILE, config);
     return { ok: true, config, state: await buildState(true) };
   });
 
   handle('profile:delete', async (_event, id) => {
+    if (String(id || '').toLowerCase() === 'default') {
+      return {
+        ok: false,
+        message:
+          config.language === 'en'
+            ? 'SCUM default is the built-in baseline and cannot be deleted'
+            : 'SCUM default 是内置的初始配置，不能删除',
+      };
+    }
     const index = config.profiles.findIndex((p) => p.id === id);
     if (index < 0) return { ok: false, message: 'Profile not found' };
     const [removed] = config.profiles.splice(index, 1);
@@ -559,12 +683,37 @@ function setupIpc() {
     };
   });
 
+  handle('profile:archiveDiscovered', async (_event, ids) => {
+    const paths = getPaths();
+    const discovered = discoverExistingIds(paths).filter(
+      (d) => !config.profiles.some((p) => p.id.toLowerCase() === d.id.toLowerCase())
+    );
+    let targetIds = discovered.map((d) => d.id);
+    if (Array.isArray(ids) && ids.length) {
+      const wanted = new Set(ids.map(String));
+      targetIds = targetIds.filter((id) => wanted.has(id));
+    }
+    const { archived, errors } = archiveFoldersForIds(paths, targetIds);
+    if (errors.length) {
+      const isEn = config.language === 'en';
+      return {
+        ok: false,
+        message: errors.map((e) => `${path.basename(e.path)}: ${e.message}`).join('; '),
+        archived,
+        state: await buildState(true),
+      };
+    }
+    return { ok: true, archived, state: await buildState(true) };
+  });
+
   handle('profile:autodetect', async () => {
     const discovered = discoverExistingIds(getPaths());
     const added = mergeDiscoveredProfiles(config, discovered);
     if (added) config = saveConfig(CONFIG_FILE, config);
     return { ok: true, added, config, state: await buildState(true) };
   });
+
+  handle('steam:detect', async () => ({ ok: true, path: detectSteamExe() }));
 
   handle('dialog:pickFile', async (_event, options) => {
     const opts = options || {};
@@ -883,8 +1032,8 @@ if (!gotLock) {
     }
   });
 
-  app.whenReady().then(() => {
-    initializeConfig();
+  app.whenReady().then(async () => {
+    await initializeConfig();
     ensureDir(USER_DATA);
     setupIpc();
     createWindow();

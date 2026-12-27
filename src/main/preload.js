@@ -17,17 +17,21 @@ contextBridge.exposeInMainWorld('api', {
 
   updateConfig: (patch) => ipcRenderer.invoke('config:update', patch),
   setCurrent: (profileId) => ipcRenderer.invoke('current:set', profileId),
+  matchCurrentMods: () => ipcRenderer.invoke('current:matchMods'),
 
   profileAdd: (profile) => ipcRenderer.invoke('profile:add', profile),
+  adoptCurrentProfile: (profile) => ipcRenderer.invoke('profile:adopt', profile),
   profileUpdate: (id, patch) => ipcRenderer.invoke('profile:update', { id, patch }),
   profileDelete: (id) => ipcRenderer.invoke('profile:delete', id),
   profileAutodetect: () => ipcRenderer.invoke('profile:autodetect'),
+  archiveDiscoveredProfiles: (ids) => ipcRenderer.invoke('profile:archiveDiscovered', ids),
 
   pickFile: (options) => ipcRenderer.invoke('dialog:pickFile', options),
   pickFolder: (options) => ipcRenderer.invoke('dialog:pickFolder', options),
   openPath: (p) => ipcRenderer.invoke('shell:openPath', p),
   showItem: (p) => ipcRenderer.invoke('shell:showItem', p),
   autoDetectPaths: () => ipcRenderer.invoke('path:autodetect'),
+  detectSteamExe: () => ipcRenderer.invoke('steam:detect'),
 
   modsScan: (which) => ipcRenderer.invoke('mods:scan', which),
   modsScanDisabled: () => ipcRenderer.invoke('mods:scanDisabled'),

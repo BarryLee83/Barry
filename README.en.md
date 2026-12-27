@@ -7,7 +7,7 @@
 Switch **saves + mods + launcher** between SCUM private servers with one click. Before switching, the app saves your current progress back to the matching server folder; if anything fails, it rolls back automatically. No more manually moving `Saved` and `~Mods`.
 
 - Platform: Windows 10 / 11 (64-bit)
-- Current version: **v1.0.4**
+- Current version: **v1.1.0** — adds per-profile archiving and auto-detection of extra game-folder items (for example 8805's `.cn8805-mod-hold` and `Mods`)
 - Portable: unzip and run, no installer
 - Local only: no network access, no telemetry, no data uploads
 
@@ -148,7 +148,7 @@ When you first add a profile, the target folders do not have to exist:
 
 ### Option 1: Download the release package (recommended for players)
 
-1. Open **Releases** on the right side of the repository and download the latest `SCUM-Switcher-v1.0.4-win-x64.zip`.
+1. Open **Releases** on the right side of the repository and download the latest `SCUM-Switcher-v1.1.0-win-x64.zip`.
 2. Extract it to a normal folder, for example `D:\AI\SCUM-Switcher`.
 3. Double-click `SCUM-Switcher.exe`. No installation is needed.
 
@@ -163,6 +163,8 @@ On first launch, a three-step wizard appears: confirm paths → add a server →
 ---
 
 ## First-time setup
+
+> **First launch of the switcher**: if `Saved.default` does not exist yet, the app creates the built-in **SCUM default** profile: the current `Saved` folder is copied to `Saved.default`, and an empty `~Mods.default` is created (no-mods state); its launcher is set to the detected local Steam (`steam.exe`). It then prompts you to name and save the current `Saved` / `~Mods` folders as your own profile (`Saved.<ID>` / `~Mods.<ID>`). If `Saved.default` already exists, the app has been used before and will not create it again.
 
 ### Step 1: Confirm paths
 
@@ -193,9 +195,13 @@ After saving, the profile appears on the left and shows:
 - `~Mods.0509 exists / missing`
 - Whether the launcher is running
 
+> When adding a new profile, the app automatically creates empty `Saved.<ID>` and `~Mods.<ID>` folders and prepares it: it saves the currently active profile, switches the live data to the `default` profile state (without starting any launcher), then marks the new profile as active. After that, install mods with the new profile's launcher and start the game. The first switch no longer asks "target save missing / target mod folder missing".
+
+> If the active profile is unknown, you are asked to choose it manually; the app compares the live `~Mods` folder with every `~Mods.<ID>` archive, marks matching profiles as "MODs match live", and warns you with suggested profiles when your pick does not match.
+
 ### Step 3: Import existing folders
 
-If `Saved.0509`, `~Mods.0509`, or similar folders already exist, the app discovers them on first launch and offers to import them. You can also use the auto-detect button next to **Add**, or add a profile manually.
+If `Saved.0509`, `~Mods.0509`, or similar folders already exist, the app discovers them on first launch and offers to import them. You can also use the auto-detect button next to **Add**, or add a profile manually. If those folders belong to a profile you deleted and you do not want to import them again, click **Archive**: `Saved.<ID>` and `~Mods.<ID>` are renamed with a `.bak` suffix and will not be offered again.
 
 ### Step 4: Set the current profile
 
@@ -207,7 +213,7 @@ If the app cannot tell which server is currently active from running processes, 
 
 ## Daily switching
 
-When the app opens, the **currently active profile** is selected by default and the primary button is **Launch current only**: it starts that server's launcher without switching saves or mods, so the switcher can double as a daily launcher. To switch servers, pick the target on the left (the primary button becomes **Switch to this profile**), then follow the steps below.
+When the app opens, the **currently active profile** is selected by default and the primary button is **Run launcher**: it starts that server's launcher without switching saves or mods, so the switcher can double as a daily launcher. To switch servers, pick the target on the left (the primary button becomes **Switch to this profile**), then follow the steps below. Clicking **Run launcher** while a non-active profile is selected asks whether to switch to it first; confirm to run the full switch and launch, or decline to return to the active profile.
 
 1. Fully exit the game. The switcher detects it; if the game is running, it blocks or asks first.
 2. Select the target server on the left.
@@ -276,6 +282,16 @@ Suppose you are on `0509` and switch to `6646`.
 5. **Junction mode does not copy**: live becomes a directory junction pointing at the archive, so switching is almost instant.
 6. **Profiles without mods**: the current `~Mods` is saved back to the old ID, then no new `~Mods` is created; the game starts without mods.
 7. **The trash is not per server**: `.switcher-trash` holds displaced old archives and keeps the newest N items for the whole trash root (default 5, minimum 2). Each server's long-term backup is `Saved.<ID>` / `~Mods.<ID>`, not the trash.
+8. **Extra items follow their profile too**: some launchers drop files/folders into `<game root>\SCUM\` (for example 8805's `.cn8805-mod-hold` and `Mods`). When switching away, they are moved to `<game root>\SCUM\Content\~Add.<ID>\` and removed from the game folder; when switching back they are copied back (the archive stays as a backup).
+
+### Extra files / folders
+
+Besides `Saved` and `~Mods`, the switcher also manages extra items in the game folder:
+
+- **Auto-detected**: entries in the `<game root>\SCUM` root, `Content` root and `Content\Paks` that are not standard game files or managed folders are treated as extras of the current profile and archived to `Content\~Add.<ID>`. The switch log lists what was archived.
+- **Manual paths**: extra files inside standard folders (for example `Binaries\Win64\xxx.dll`) cannot be auto-detected. Add them under **Edit profile → Extra files / folders**, one per line, relative to `<game root>\SCUM`.
+- **Restore and backup**: switching back copies them from `~Add.<ID>` into the game folder; `~Add.<ID>` is kept as a backup. The list is stored in `~Add.<ID>\.switcher-add.json`.
+- **Cleanup**: if an archived extra item no longer exists live when leaving the profile, its old archive is moved to the trash and removed from the list, so stale files are not restored later.
 
 ### Precheck (before any file is written)
 
@@ -593,9 +609,12 @@ SCUM-Switcher/
 
 ## Version and updates
 
-Current version: **v1.0.4**. Main changes:
+Current version: **v1.1.0**. Main changes:
 
-- The app now opens with the currently active profile selected; in that state the primary button is **Launch current only**, which starts the active server's launcher without switching saves or mods — handy for daily use.
+- Adding a new profile saves the currently active profile, switches live data to the `default` profile state, then makes the new profile the active one (no launcher is started automatically).
+- When choosing the active profile manually, the live `~Mods` is compared with each profile's `~Mods.<ID>`; matching profiles are marked, and a likely match is suggested when the pick does not match.
+- Added per-profile handling of extra game-folder items: when switching away, files/folders the current profile added are archived to `Content\~Add.<ID>` and cleaned from the game folder; switching back restores them. Unknown entries in the SCUM root, Content root and Paks root are detected automatically, and other paths can be listed in the profile editor.
+- The app now opens with the currently active profile selected; in that state the primary button is **Run launcher**, which starts the active server's launcher without switching saves or mods — handy for daily use.
 - Fixed bootstrapper launchers (for example 6646's `SCUMLauncher.exe` starting `LauncherCore.exe`) leaving the real UI process running; the launcher's child processes are now force-closed too.
 - Steam (`steam.exe` / `steamwebhelper.exe`) is no longer treated as a server launcher, so the always-running Steam client cannot be mistaken for the active profile or closed during a switch.
 - Fixed Windows showing `Electron` and the default Electron icon in the taskbar, Task Manager and Explorer; the app now shows `SCUM MOD服切换器` / `SCUM MOD server Switcher` and its own icon.

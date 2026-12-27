@@ -339,7 +339,7 @@ What to do:
 
 ## 7. Daily use
 
-When the switcher opens, the currently active profile is selected by default and the primary button is **Launch current only**: it starts the active server's launcher without switching saves or mods, so the app doubles as a daily launcher.
+When the switcher opens, the currently active profile is selected by default and the primary button is **Run launcher**: it starts the active server's launcher without switching saves or mods, so the app doubles as a daily launcher.
 
 To switch servers:
 

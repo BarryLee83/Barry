@@ -323,6 +323,10 @@ async function boot() {
   renderAll();
   subscribe();
 
+  if (state.config && state.config.initialProfilePending) {
+    await showFirstRunDialog();
+  }
+
   if (state.recovery) showRecovery(state.recovery);
   else if (!state.config.onboardingDone) showOnboarding();
 }
@@ -495,7 +499,12 @@ function renderProfiles() {
             state.discoveries.map((d) => d.id).join(' · ')
           )
         ),
-        el('button', { class: 'ghost small', text: t('profiles.import'), onclick: importDiscoveries })
+        el(
+          'div',
+          { class: 'row' },
+          el('button', { class: 'ghost small', text: t('profiles.import'), onclick: importDiscoveries }),
+          el('button', { class: 'ghost small', text: t('profiles.archive'), onclick: archiveDiscoveries })
+        )
       )
     );
   }
@@ -539,9 +548,9 @@ function renderProfiles() {
     } else if (profile.exePath && !(state.detected && state.detected.error)) {
       badges.push(el('span', { class: 'badge', text: t('profiles.stopped') }));
     }
-    if (!profile.exePath) {
+    if (!profile.exePath && profile.id !== 'default') {
       badges.push(el('span', { class: 'badge', dataset: { tone: 'warning' }, text: t('profiles.noLauncher') }));
-    } else if (profile.launcherExists === false) {
+    } else if (profile.exePath && profile.launcherExists === false) {
       badges.push(el('span', { class: 'badge', dataset: { tone: 'danger' }, text: t('profiles.launcherMissing') }));
     }
     badges.push(
@@ -729,33 +738,43 @@ function renderSummary() {
 
   if (!target) {
     rows.push([t('switch.buttonNoTarget'), 'warning']);
-  } else if (cur && cur.id === target.id) {
-    rows.push([t('route.sameHint'), 'success']);
   } else {
-    rows.push([`${t('switch.mode')}: ${modeLabel(state.config.mode)}`, null]);
-
-    if (!cur) {
-      rows.push([t('route.unknownCurrent'), 'warning']);
+    if (!target.exePath && target.id !== 'default') rows.push([t('route.launcherNotSet'), 'warning']);
+    if (cur && cur.id === target.id) {
+      rows.push([t('route.sameHint'), 'success']);
     } else {
-      rows.push([
-        `${t('route.willStashSaved', { id: cur.id })} → ${t('route.willLoadSaved', { id: target.id })}`,
-        null,
-      ]);
-      if (target.noMods) {
-        rows.push([t('route.noMods'), null]);
+      rows.push([`${t('switch.mode')}: ${modeLabel(state.config.mode)}`, null]);
+
+      if (!cur) {
+        rows.push([t('route.unknownCurrent'), 'warning']);
       } else {
         rows.push([
-          `${t('route.willStashMods', { id: cur.id })} → ${t('route.willLoadMods', { id: target.id })}`,
+          `${t('route.willStashSaved', { id: cur.id })} → ${t('route.willLoadSaved', { id: target.id })}`,
           null,
         ]);
+        if (target.noMods) {
+          rows.push([t('route.noMods'), null]);
+        } else {
+          rows.push([
+            `${t('route.willStashMods', { id: cur.id })} → ${t('route.willLoadMods', { id: target.id })}`,
+            null,
+          ]);
+        }
       }
+
+      const games = (state.detected && state.detected.games) || [];
+      if (games.length) rows.push([t('route.gameWillClose'), 'warning']);
+
+      const brandNew = !target.savedExists && !target.modsExists;
+      const firstUseEmpty = target.id !== 'default' && (brandNew || (target.savedEmpty && target.modsEmpty));
+      if (brandNew) {
+        rows.push([t('route.newProfileAutoCreate', { id: target.id }), null]);
+      } else {
+        if (!target.savedExists) rows.push([t('route.targetSavedMissing'), 'warning']);
+        if (!target.noMods && !target.modsExists) rows.push([t('route.targetModsMissing'), 'warning']);
+      }
+      if (firstUseEmpty) rows.push([t('route.firstUseSteps', { id: target.id }), null]);
     }
-
-    const games = (state.detected && state.detected.games) || [];
-    if (games.length) rows.push([t('route.gameWillClose'), 'warning']);
-
-    if (!target.savedExists) rows.push([t('route.targetSavedMissing'), 'warning']);
-    if (!target.noMods && !target.modsExists) rows.push([t('route.targetModsMissing'), 'warning']);
   }
 
   for (const [text, tone] of rows) {
@@ -781,7 +800,8 @@ function renderSwitchButton() {
   els.btnSwitch.hidden = same;
   els.btnSwitch.querySelector('.switch-label').textContent = label;
 
-  const canLaunch = !!cur && !ui.switching;
+  const launchTarget = profileById(ui.selectedId) || cur;
+  const canLaunch = !!launchTarget && !ui.switching;
   els.btnLaunchCurrent.hidden = !canLaunch;
   els.btnLaunchCurrent.disabled = !canLaunch;
   els.btnLaunchCurrent.classList.toggle('primary', same);
@@ -922,8 +942,14 @@ function bindShell() {
     if (ensureIdle()) openProfileEditor(null);
   });
   els.btnSwitch.addEventListener('click', beginSwitch);
-  els.btnLaunchCurrent.addEventListener('click', launchCurrent);
+  els.btnLaunchCurrent.addEventListener('click', launchSelected);
   els.btnChangeCurrent.addEventListener('click', async () => {
+    // Edit the profile selected on the left, not the active profile.
+    const target = profileById(ui.selectedId) || currentProfile();
+    if (target) {
+      if (ensureIdle()) openProfileEditor(target);
+      return;
+    }
     const picked = await pickCurrentProfile();
     if (picked === undefined) return;
     await applyCurrent(picked);
@@ -976,6 +1002,53 @@ function ensureIdle() {
   return false;
 }
 
+async function performSwitch(fromId, targetId, target, baseOptions = {}) {
+  ui.switching = true;
+  ui.logs = [];
+  renderLog();
+  resetSteps();
+  showProgress(true);
+  $('#progressLabel').textContent = t('switch.progress');
+  els.btnCancel.disabled = false;
+  els.btnCancel.textContent = t('switch.cancel');
+  renderSwitchButton();
+
+  let options = { ...baseOptions };
+  if (state.config.safety && state.config.safety.closeGame === 'force') options.forceKillGame = true;
+  let result = null;
+
+  try {
+    // Preflight failures happen before any file is touched, so asking the user
+    // and retrying here is always safe.
+    for (;;) {
+      resetSteps();
+      showProgress(true);
+      $('#progressLabel').textContent = t('switch.progress');
+      const res = await api.switchStart({ fromId, toId: targetId, options });
+      if (res && res.ok) {
+        finishSwitch(res);
+        result = res;
+        break;
+      }
+      const retry = await handleSwitchFailure(res || {}, target, options);
+      if (!retry) break;
+      options = retry.options;
+    }
+  } catch (err) {
+    showErrorDialog({ code: 'IPC', message: String((err && err.message) || err) });
+  } finally {
+    ui.switching = false;
+    setTimeout(() => {
+      if (!ui.switching) showProgress(false);
+    }, 900);
+    els.btnCancel.disabled = false;
+    els.btnCancel.textContent = t('switch.cancel');
+    renderSwitchButton();
+    await refreshState();
+  }
+  return result;
+}
+
 async function beginSwitch() {
   if (ui.switching || !state) return;
   const targetId = ui.selectedId;
@@ -1001,51 +1074,58 @@ async function beginSwitch() {
     }
     const ok = await applyCurrent(picked);
     if (!ok) return;
-    fromId = picked;
+    fromId = (state.current && state.current.profileId) || picked;
   }
 
   if (fromId === targetId) return;
+  await performSwitch(fromId, targetId, target);
+}
 
-  ui.switching = true;
-  ui.logs = [];
-  renderLog();
-  resetSteps();
-  showProgress(true);
-  $('#progressLabel').textContent = t('switch.progress');
-  els.btnCancel.disabled = false;
-  els.btnCancel.textContent = t('switch.cancel');
-  renderSwitchButton();
-
-  let options = {};
-  if (state.config.safety && state.config.safety.closeGame === 'force') options.forceKillGame = true;
-
+// After creating a new profile: save the current live data back to the current
+// profile, load the "default" profile state into the live folders, and mark the
+// new profile as the active one (without starting any launcher).
+async function prepareNewProfile(profileId) {
   try {
-    // Preflight failures happen before any file is touched, so asking the user
-    // and retrying here is always safe.
-    for (;;) {
-      resetSteps();
-      showProgress(true);
-      $('#progressLabel').textContent = t('switch.progress');
-      const res = await api.switchStart({ fromId, toId: targetId, options });
-      if (res && res.ok) {
-        finishSwitch(res);
-        break;
+    const profile = profileById(profileId);
+    if (!profile) return;
+    if (!state.gameRootValid || !state.dataDirValid) {
+      toast(t('toast.newProfileNoPaths'), 'warning', 5000);
+      return;
+    }
+
+    let fromId = state.current ? state.current.profileId : null;
+    if (fromId && !profileById(fromId)) fromId = null;
+    if (!fromId) {
+      const picked = await pickCurrentProfile();
+      if (picked === undefined) return;
+      if (!picked) {
+        toast(t('toast.newProfileNoCurrent'), 'warning', 5000);
+        return;
       }
-      const retry = await handleSwitchFailure(res || {}, target, options);
-      if (!retry) break;
-      options = retry.options;
+      const ok = await applyCurrent(picked);
+      if (!ok) return;
+      fromId = (state.current && state.current.profileId) || picked;
+    }
+    if (!fromId || fromId === profileId) return;
+
+    const template = profileById('default');
+    const toId = template ? 'default' : profileId;
+    if (fromId === toId) {
+      await applyCurrent(profileId);
+      toast(t('toast.newProfilePrepared', { name: profile.name, id: profile.id }), 'success', 5200);
+      return;
+    }
+
+    const target = profileById(toId) || profile;
+    const result = await performSwitch(fromId, toId, target, {
+      skipLaunch: true,
+      finalActiveProfileId: profileId,
+    });
+    if (result && result.ok) {
+      toast(t('toast.newProfilePrepared', { name: profile.name, id: profile.id }), 'success', 5200);
     }
   } catch (err) {
     showErrorDialog({ code: 'IPC', message: String((err && err.message) || err) });
-  } finally {
-    ui.switching = false;
-    setTimeout(() => {
-      if (!ui.switching) showProgress(false);
-    }, 900);
-    els.btnCancel.disabled = false;
-    els.btnCancel.textContent = t('switch.cancel');
-    renderSwitchButton();
-    await refreshState();
   }
 }
 
@@ -1117,18 +1197,17 @@ async function refreshState() {
   }
 }
 
-async function launchCurrent() {
-  const cur = currentProfile();
-  if (!cur) {
+async function launchProfileOf(profile) {
+  if (!profile) {
     toast(t('current.unknown'), 'warning');
     return;
   }
-  if (!cur.exePath) {
+  if (!profile.exePath) {
     toast(t('profiles.noLauncher'), 'warning');
-    openProfileEditor(cur);
+    openProfileEditor(profile);
     return;
   }
-  const res = await api.launchProfile(cur.id);
+  const res = await api.launchProfile(profile.id);
   if (res && res.ok) {
     if (res.alreadyRunning) toast(t('profiles.running'), 'info');
     else toast(t('current.launchDone'), 'success');
@@ -1138,10 +1217,96 @@ async function launchCurrent() {
   }
 }
 
+async function launchCurrent() {
+  await launchProfileOf(currentProfile());
+}
+
+async function launchSelected() {
+  const selected = profileById(ui.selectedId) || currentProfile();
+  if (!selected) {
+    toast(t('current.unknown'), 'warning');
+    return;
+  }
+  if (!selected.exePath) {
+    toast(t('profiles.noLauncher'), 'warning');
+    openProfileEditor(selected);
+    return;
+  }
+  const cur = currentProfile();
+  if (!cur) {
+    await beginSwitch();
+    return;
+  }
+  if (selected.id === cur.id) {
+    await launchProfileOf(selected);
+    return;
+  }
+  const ok = await confirmLaunchSwitch(selected, cur);
+  if (ok) {
+    await beginSwitch();
+    return;
+  }
+  // "No": go back to the active profile as the selected item.
+  selectProfile(cur.id);
+}
+
+function confirmLaunchSwitch(selected, cur) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let ctl = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (ctl) ctl.close();
+      resolve(value);
+    };
+    ctl = openModal({
+      title: t('switch.launchOther.title'),
+      sub: t('current.label'),
+      body: el('div', {
+        class: 'modal-text',
+        text: t('switch.launchOther.body', { selected: selected.name, cur: cur.name }),
+      }),
+      footer: [
+        el('button', {
+          class: 'ghost',
+          text: t('switch.launchOther.no'),
+          onclick: () => finish(false),
+        }),
+        el('button', {
+          class: 'primary',
+          text: t('switch.launchOther.yes'),
+          onclick: () => finish(true),
+        }),
+      ],
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      },
+    });
+  });
+}
+
 /* --------------------------------------------------------------- pickers */
 
-function pickCurrentProfile() {
-  return new Promise((resolve) => {
+async function pickCurrentProfile() {
+  let matchInfo = null;
+  try {
+    if (typeof api.matchCurrentMods === 'function') matchInfo = await api.matchCurrentMods();
+  } catch {
+    matchInfo = null;
+  }
+  const okInfo = !!(matchInfo && matchInfo.ok);
+  const live = okInfo && matchInfo.live ? matchInfo.live : null;
+  const liveOk = !!(okInfo && live);
+  const liveHasFiles = !!(live && live.exists && live.files > 0);
+  const matches = (okInfo && Array.isArray(matchInfo.matches) ? matchInfo.matches : []).filter(Boolean);
+  const matchIds = new Set(liveOk ? matches.map((m) => m.id) : []);
+  const matchNames = liveOk ? matches.map((m) => `「${m.name}」(${m.id})`).join('、') : '';
+
+  const picked = await new Promise((resolve) => {
     let settled = false;
     function finish(value) {
       if (settled) return;
@@ -1152,9 +1317,18 @@ function pickCurrentProfile() {
 
     const body = el('div', { class: 'stack' });
     body.appendChild(el('div', { class: 'modal-text', text: t('current.unknownHint') }));
+    if (matchNames) {
+      body.appendChild(
+        el('div', {
+          class: 'hint',
+          text: t(liveHasFiles ? 'current.modMatchHint' : 'current.modMatchHintEmpty', { matches: matchNames }),
+        })
+      );
+    }
 
     for (const profile of state.profiles) {
       const active = state.current && state.current.profileId === profile.id;
+      const matched = matchIds.has(profile.id);
       body.appendChild(
         el(
           'button',
@@ -1165,6 +1339,13 @@ function pickCurrentProfile() {
           },
           el('strong', { style: { margin: '0', flex: '1' }, text: profile.name }),
           el('span', { class: 'id-chip', text: profile.id }),
+          matched
+            ? el('span', {
+                class: 'badge',
+                dataset: { tone: 'success' },
+                text: t(liveHasFiles ? 'current.modMatchBadge' : 'current.modMatchBadgeEmpty'),
+              })
+            : null,
           active ? el('span', { class: 'badge', dataset: { tone: 'accent' }, text: t('profiles.active') }) : null
         )
       );
@@ -1189,6 +1370,96 @@ function pickCurrentProfile() {
       footer: [
         el('button', { class: 'ghost', text: t('common.cancel'), onclick: () => finish(undefined) }),
       ],
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(undefined);
+        }
+      },
+    });
+  });
+
+  if (picked === undefined || !picked) return picked;
+  if (!liveOk) return picked;
+  if (matchIds.has(picked)) return picked;
+  return await confirmCurrentPick(picked, { live, matches });
+}
+
+function confirmCurrentPick(chosenId, info) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let ctl = null;
+    const chosen = profileById(chosenId);
+    const chosenName = chosen ? chosen.name : chosenId;
+    const matches = (info.matches || []).slice(0, 6);
+    const live = info.live || { files: 0, bytes: 0 };
+    const names = matches.map((m) => `「${m.name}」(${m.id})`).join('、');
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      if (ctl) ctl.close();
+      resolve(value);
+    }
+    const hasFiles = !!(live.exists && live.files > 0);
+    const body = el('div', { class: 'stack' });
+    if (matches.length) {
+      body.appendChild(
+        el('div', {
+          class: 'modal-text',
+          text: hasFiles
+            ? t('current.modMismatchBody', {
+                files: live.files,
+                size: formatBytes(live.bytes),
+                matches: names,
+              })
+            : t('current.modMismatchBodyEmpty', { matches: names }),
+        })
+      );
+      body.appendChild(
+        el('div', {
+          class: 'hint',
+          text: t('current.modMismatchQuestion', { chosen: `「${chosenName}」` }),
+        })
+      );
+    } else {
+      body.appendChild(
+        el('div', {
+          class: 'modal-text',
+          text: hasFiles
+            ? t('current.modNoMatchBody', {
+                id: chosenId,
+                files: live.files,
+                size: formatBytes(live.bytes),
+              })
+            : t('current.modNoMatchBodyEmpty'),
+        })
+      );
+    }
+    const footer = [];
+    matches.forEach((m, i) => {
+      footer.push(
+        el('button', {
+          class: i === 0 ? 'primary' : 'ghost',
+          text: t('current.modMismatchUse', { name: m.name }),
+          onclick: () => finish(m.id),
+        })
+      );
+    });
+    footer.push(
+      el('button', {
+        class: matches.length ? 'ghost' : 'primary',
+        text: matches.length
+          ? t('current.modMismatchKeep', { name: chosenName })
+          : t('current.modNoMatchConfirm'),
+        onclick: () => finish(chosenId),
+      })
+    );
+    footer.push(el('button', { class: 'ghost', text: t('common.cancel'), onclick: () => finish(undefined) }));
+    ctl = openModal({
+      title: t(matches.length ? 'current.modMismatchTitle' : 'current.modNoMatchTitle'),
+      sub: t('current.label'),
+      body,
+      footer,
       onClose: () => {
         if (!settled) {
           settled = true;
@@ -1416,6 +1687,32 @@ async function importDiscoveries() {
   toast(res.added ? t('profiles.importDone', { count: res.added }) : t('profiles.importNone'), res.added ? 'success' : 'info');
 }
 
+async function archiveDiscoveries() {
+  const ids = (state.discoveries || []).map((d) => d.id);
+  if (!ids.length) return;
+  const ok = await confirmDialog({
+    title: t('profiles.archiveTitle'),
+    body: t('profiles.archiveConfirm', { ids: ids.join('、') }),
+    confirmText: t('profiles.archive'),
+  });
+  if (!ok) return;
+  const res = await api.archiveDiscoveredProfiles(ids);
+  if (res && res.state) state = res.state;
+  if (!res || !res.ok) {
+    toast((res && res.message) || t('toast.error'), 'error');
+    chooseSelected();
+    applyLocale();
+    renderAll();
+    if (ui.settingsCtl) ui.settingsCtl.refresh();
+    return;
+  }
+  chooseSelected();
+  applyLocale();
+  renderAll();
+  if (ui.settingsCtl) ui.settingsCtl.refresh();
+  toast(t('profiles.archiveDone', { count: ids.length }), 'success');
+}
+
 /* ------------------------------------------------------------ profile editor */
 
 function openProfileEditor(existing) {
@@ -1428,6 +1725,7 @@ function openProfileEditor(existing) {
     workDir: existing ? existing.workDir || '' : '',
     commandLineKeyword: existing ? existing.commandLineKeyword || '' : '',
     noMods: existing ? !!existing.noMods : false,
+    extraPaths: existing && Array.isArray(existing.extraPaths) ? existing.extraPaths : [],
   };
 
   const nameInput = el('input', {
@@ -1460,12 +1758,24 @@ function openProfileEditor(existing) {
     placeholder: t('profileEditor.keywordPlaceholder'),
   });
   const noModsInput = el('input', { type: 'checkbox', checked: draft.noMods });
+  const extraInput = el('textarea', {
+    rows: '3',
+    placeholder: '.cn8805-mod-hold\nMods',
+    value: draft.extraPaths.join('\n'),
+  });
 
   const errorText = el('div', { class: 'error-text' });
 
   const body = el(
     'div',
     {},
+    !isEdit
+      ? el(
+          'div',
+          { class: 'callout' },
+          el('div', { text: t('profileEditor.newProfileTip') })
+        )
+      : null,
     el(
       'div',
       { class: 'form-grid' },
@@ -1499,6 +1809,25 @@ function openProfileEditor(existing) {
               filters: [{ name: 'Executable', extensions: ['exe'] }],
             });
             if (res && res.ok && res.path) exeInput.value = res.path;
+          },
+        }),
+        el('button', {
+          class: 'ghost small',
+          text: t('profileEditor.useSteam'),
+          title: t('profileEditor.useSteamHint'),
+          onclick: async () => {
+            if (typeof api.detectSteamExe !== 'function') {
+              toast(t('profileEditor.useSteamNotFound'), 'warning');
+              return;
+            }
+            const res = await api.detectSteamExe();
+            if (res && res.ok && res.path) {
+              exeInput.value = res.path;
+              errorText.textContent = '';
+              toast(t('profileEditor.useSteamDone'), 'success', 1800);
+            } else {
+              toast(t('profileEditor.useSteamNotFound'), 'warning');
+            }
           },
         })
       ),
@@ -1536,6 +1865,13 @@ function openProfileEditor(existing) {
       el('label', { text: t('profileEditor.keyword') }),
       keywordInput,
       el('div', { class: 'hint', text: t('profileEditor.keywordHint') })
+    ),
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { text: t('profileEditor.extraPaths') }),
+      extraInput,
+      el('div', { class: 'hint', text: t('profileEditor.extraPathsHint') })
     ),
     el(
       'div',
@@ -1587,6 +1923,10 @@ function openProfileEditor(existing) {
         workDir: workInput.value.trim(),
         commandLineKeyword: keywordInput.value.trim(),
         noMods: noModsInput.checked,
+        extraPaths: extraInput.value
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean),
       };
 
       saveBtn.disabled = true;
@@ -1608,11 +1948,12 @@ function openProfileEditor(existing) {
       renderAll();
       if (ui.settingsCtl) ui.settingsCtl.refresh();
       toast(t(isEdit ? 'toast.profileUpdated' : 'toast.profileAdded'), 'success');
+      if (!isEdit) prepareNewProfile(id);
     },
   });
 
   const foot = [];
-  if (isEdit) {
+  if (isEdit && existing.id !== 'default') {
     foot.push(
       el('button', {
         class: 'ghost small',
@@ -1937,6 +2278,9 @@ function renderSettingsProfiles(panel) {
       el('button', { class: 'ghost small', text: t('profiles.add'), onclick: () => openProfileEditor(null) }),
       state.discoveries && state.discoveries.length
         ? el('button', { class: 'ghost small', text: t('profiles.import'), onclick: importDiscoveries })
+        : null,
+      state.discoveries && state.discoveries.length
+        ? el('button', { class: 'ghost small', text: t('profiles.archive'), onclick: archiveDiscoveries })
         : null
     )
   );
@@ -3330,6 +3674,94 @@ function showRecovery(journal) {
 }
 
 /* --------------------------------------------------------------- onboarding */
+
+function showFirstRunDialog() {
+  return new Promise((resolve) => {
+    let settled = false;
+    let ctl = null;
+    const nameInput = el('input', {
+      type: 'text',
+      placeholder: t('firstRun.namePlaceholder'),
+      maxlength: '60',
+    });
+    const idInput = el('input', { type: 'text', placeholder: '0509', maxlength: '32' });
+    const errorText = el('div', { class: 'error-text' });
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (ctl) ctl.close();
+      resolve(value);
+    };
+    const saveBtn = el('button', {
+      class: 'primary',
+      text: t('firstRun.save'),
+      onclick: async () => {
+        const name = nameInput.value.trim();
+        const id = idInput.value.trim();
+        errorText.textContent = '';
+        if (!name) {
+          errorText.textContent = t('profileEditor.nameRequired');
+          return;
+        }
+        if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) {
+          errorText.textContent = t('profileEditor.idInvalid');
+          return;
+        }
+        saveBtn.disabled = true;
+        const res = await api.adoptCurrentProfile({ name, id });
+        saveBtn.disabled = false;
+        if (!res || !res.ok) {
+          errorText.textContent = (res && res.message) || t('toast.error');
+          return;
+        }
+        if (res.state) state = res.state;
+        ui.selectedId = id;
+        finish(true);
+        chooseSelected();
+        applyLocale();
+        renderAll();
+        if (ui.settingsCtl) ui.settingsCtl.refresh();
+        toast(t('toast.profileAdopted', { name }), 'success', 4200);
+      },
+    });
+    const body = el(
+      'div',
+      {},
+      el('div', { class: 'callout' }, el('div', { text: t('firstRun.body') })),
+      el(
+        'div',
+        { class: 'field', style: { marginTop: '10px' } },
+        el('label', { text: t('firstRun.name') }),
+        nameInput
+      ),
+      el(
+        'div',
+        { class: 'field' },
+        el('label', { text: t('firstRun.id') }),
+        idInput,
+        el('div', { class: 'hint', text: t('firstRun.idHint') })
+      ),
+      el('div', { class: 'hint', text: t('firstRun.launcherHint') }),
+      errorText
+    );
+    ctl = openModal({
+      title: t('firstRun.title'),
+      dismissible: false,
+      body,
+      footer: [
+        el('button', { class: 'ghost', text: t('firstRun.later'), onclick: () => finish(false) }),
+        el('div', { class: 'spacer' }),
+        saveBtn,
+      ],
+      onClose: () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      },
+    });
+  });
+}
 
 function showOnboarding() {
   const steps = [

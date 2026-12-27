@@ -6,10 +6,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { validateConfig, buildPaths } = require('../src/core/config');
+const { validateConfig, buildPaths, archiveFoldersForIds } = require('../src/core/config');
 const { runSwitch } = require('../src/core/switcher');
 const fsx = require('../src/core/fsx');
 const { detectFromList, profileMatchesProcess } = require('../src/core/processes');
+const extras = require('../src/core/extras');
+const modmatch = require('../src/core/modmatch');
+const firstrun = require('../src/core/firstrun');
+const steam = require('../src/core/steam');
 
 function write(p, content) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -58,7 +62,7 @@ function fakeProc(overrides = {}) {
   };
 }
 
-async function run(env, fromId, toId, options = {}, proc = fakeProc()) {
+async function run(env, fromId, toId, options = {}, proc = fakeProc(), launch = async () => ({ pid: 4321 })) {
   const journalFile = path.join(env.root, 'state', 'switch-journal.json');
   return runSwitch({
     config: env.config,
@@ -67,7 +71,7 @@ async function run(env, fromId, toId, options = {}, proc = fakeProc()) {
     toId,
     options,
     journalFile,
-    deps: { processes: proc, launch: async () => ({ pid: 4321 }) },
+    deps: { processes: proc, launch },
     onProgress: () => {},
     onLog: () => {},
     t: (key, params) => {
@@ -337,4 +341,248 @@ test('closing a launcher closes its child processes first', async () => {
     ['kill', 101],
     ['close', 100],
   ]);
+});
+
+test('extraPaths validation rejects unsafe paths and normalizes duplicates', () => {
+  const list = extras.cleanExtraPaths([
+    'Mods',
+    '.cn8805-mod-hold',
+    'mods',
+    '../evil',
+    'C:/Windows/evil',
+    'Content/Paks/evil.pak',
+    'Binaries/Win64/a.dll',
+  ]);
+  assert.deepStrictEqual(list, [
+    'Mods',
+    '.cn8805-mod-hold',
+    path.join('Binaries', 'Win64', 'a.dll'),
+  ]);
+});
+
+test('switching away from 8805 archives extra game-folder items and restores them', async () => {
+  const env = setup('copy');
+  const scumDir = path.join(env.gameRoot, 'SCUM');
+  let res = await run(env, '0509', '8805');
+  assert.strictEqual(res.ok, true, res.message);
+
+  write(path.join(scumDir, 'Mods', 'PNMQ_AdminCMD', 'Config', 'Game.ini'), 'ini');
+  write(path.join(scumDir, '.cn8805-mod-hold', 'session.lock'), '');
+  write(path.join(scumDir, 'Content', 'Paks', 'stray.pak'), 'stray');
+  write(path.join(scumDir, 'Content', 'WeirdMod', 'x.txt'), 'x');
+  write(path.join(scumDir, 'BAK.zip'), 'zip');
+  env.config.profiles.find((p) => p.id === '8805').extraPaths = ['.cn8805-mod-hold', 'Mods'];
+
+  res = await run(env, '8805', '0509');
+  assert.strictEqual(res.ok, true, res.message);
+  const addDir = path.join(env.content, '~Add.8805');
+  assert.strictEqual(read(path.join(addDir, 'Mods', 'PNMQ_AdminCMD', 'Config', 'Game.ini')), 'ini');
+  assert.strictEqual(read(path.join(addDir, '.cn8805-mod-hold', 'session.lock')), '');
+  assert.strictEqual(read(path.join(addDir, 'Content', 'Paks', 'stray.pak')), 'stray');
+  assert.strictEqual(read(path.join(addDir, 'Content', 'WeirdMod', 'x.txt')), 'x');
+  assert.strictEqual(read(path.join(addDir, 'BAK.zip')), 'zip');
+
+  assert.strictEqual(fs.existsSync(path.join(scumDir, 'Mods')), false);
+  assert.strictEqual(fs.existsSync(path.join(scumDir, '.cn8805-mod-hold')), false);
+  assert.strictEqual(fs.existsSync(path.join(scumDir, 'BAK.zip')), false);
+  assert.strictEqual(fs.existsSync(path.join(scumDir, 'Content', 'Paks', 'stray.pak')), false);
+  assert.strictEqual(fs.existsSync(path.join(scumDir, 'Content', 'WeirdMod')), false);
+
+  res = await run(env, '0509', '8805');
+  assert.strictEqual(res.ok, true, res.message);
+  assert.strictEqual(read(path.join(scumDir, 'Mods', 'PNMQ_AdminCMD', 'Config', 'Game.ini')), 'ini');
+  assert.strictEqual(read(path.join(scumDir, '.cn8805-mod-hold', 'session.lock')), '');
+  assert.strictEqual(read(path.join(scumDir, 'Content', 'Paks', 'stray.pak')), 'stray');
+  assert.strictEqual(read(path.join(scumDir, 'Content', 'WeirdMod', 'x.txt')), 'x');
+});
+
+test('extraPaths covers files outside the auto-scanned folders', async () => {
+  const env = setup('copy');
+  const scumDir = path.join(env.gameRoot, 'SCUM');
+  env.config.profiles.find((p) => p.id === '0509').extraPaths = [path.join('Binaries', 'Win64', 'some.dll')];
+  write(path.join(scumDir, 'Binaries', 'Win64', 'some.dll'), 'dll');
+  write(path.join(scumDir, 'Binaries', 'Win64', 'SCUM.exe'), 'game');
+  let res = await run(env, '0509', '8805');
+  assert.strictEqual(res.ok, true, res.message);
+  const addDir = path.join(env.content, '~Add.0509');
+  assert.strictEqual(read(path.join(addDir, 'Binaries', 'Win64', 'some.dll')), 'dll');
+  assert.strictEqual(fs.existsSync(path.join(scumDir, 'Binaries', 'Win64', 'some.dll')), false);
+  assert.strictEqual(read(path.join(scumDir, 'Binaries', 'Win64', 'SCUM.exe')), 'game');
+  res = await run(env, '8805', '0509');
+  assert.strictEqual(res.ok, true, res.message);
+  assert.strictEqual(read(path.join(scumDir, 'Binaries', 'Win64', 'some.dll')), 'dll');
+});
+
+test('extras deleted while their profile was active are pruned from the archive', async () => {
+  const env = setup('copy');
+  const scumDir = path.join(env.gameRoot, 'SCUM');
+  let res = await run(env, '0509', '8805');
+  assert.strictEqual(res.ok, true, res.message);
+  write(path.join(scumDir, 'Mods', 'a.pak'), 'a');
+  write(path.join(scumDir, 'TempExtra', 'b.txt'), 'b');
+  res = await run(env, '8805', '0509');
+  assert.strictEqual(res.ok, true, res.message);
+  assert.ok(fs.existsSync(path.join(env.content, '~Add.8805', 'Mods', 'a.pak')));
+  res = await run(env, '0509', '8805');
+  assert.strictEqual(res.ok, true, res.message);
+  assert.ok(fs.existsSync(path.join(scumDir, 'Mods', 'a.pak')));
+  assert.ok(fs.existsSync(path.join(scumDir, 'TempExtra', 'b.txt')));
+
+  fs.rmSync(path.join(scumDir, 'TempExtra'), { recursive: true, force: true });
+  res = await run(env, '8805', '0509');
+  assert.strictEqual(res.ok, true, res.message);
+  assert.strictEqual(fs.existsSync(path.join(env.content, '~Add.8805', 'TempExtra', 'b.txt')), false);
+  assert.ok(fs.existsSync(path.join(env.content, '~Add.8805', 'Mods', 'a.pak')));
+});
+
+test('a brand-new profile automatically gets empty Saved and ~Mods folders', async () => {
+  const env = setup('copy');
+  fs.rmSync(path.join(env.dataDir, 'Saved.8805'), { recursive: true, force: true });
+  fs.rmSync(path.join(env.content, '~Mods.8805'), { recursive: true, force: true });
+  const result = await run(env, '0509', '8805');
+  assert.strictEqual(result.ok, true, result.message);
+  assert.ok(fs.existsSync(path.join(env.dataDir, 'Saved.8805')));
+  assert.ok(fs.existsSync(path.join(env.content, '~Mods.8805')));
+  assert.ok(fs.existsSync(path.join(env.dataDir, 'Saved')));
+  assert.ok(fs.existsSync(path.join(env.paks, '~Mods')));
+  assert.strictEqual(fs.readdirSync(path.join(env.dataDir, 'Saved.8805')).length, 0);
+  assert.strictEqual(fs.readdirSync(path.join(env.content, '~Mods.8805')).length, 0);
+  assert.strictEqual(fs.readdirSync(path.join(env.dataDir, 'Saved')).length, 0);
+  assert.strictEqual(fs.readdirSync(path.join(env.paks, '~Mods')).length, 0);
+});
+
+test('skipLaunch switches files without starting a launcher', async () => {
+  const env = setup('copy');
+  let launched = false;
+  const result = await run(
+    env,
+    '0509',
+    '8805',
+    { skipLaunch: true },
+    fakeProc(),
+    async () => {
+      launched = true;
+      return { pid: 4321 };
+    }
+  );
+  assert.strictEqual(result.ok, true, result.message);
+  assert.strictEqual(launched, false);
+  assert.strictEqual(result.launch.skipped, true);
+  assert.deepStrictEqual(result.warnings, []);
+});
+
+test('matchLiveMods finds profiles whose mod archive matches live ~Mods', async () => {
+  const env = setup('copy');
+  fs.rmSync(path.join(env.content, '~Mods.8805'), { recursive: true, force: true });
+  write(path.join(env.content, '~Mods.8805', '0509.pak'), 'MOD-0509');
+  const info = await modmatch.matchLiveMods(env.paths, env.config.profiles);
+  assert.strictEqual(info.live.exists, true);
+  assert.strictEqual(info.live.files, 1);
+  assert.deepStrictEqual(info.matches.map((m) => m.id), ['8805']);
+
+  // A different size is not a match.
+  write(path.join(env.content, '~Mods.8805', '0509.pak'), 'MOD-0509-CHANGED');
+  const info2 = await modmatch.matchLiveMods(env.paths, env.config.profiles);
+  assert.deepStrictEqual(info2.matches, []);
+});
+
+test('first run creates SCUM default from live Saved with empty ~Mods.default', async () => {
+  const env = setup('copy');
+  const config = { profiles: [], mode: 'copy' };
+  const steamExe = path.join(env.root, 'Steam', 'steam.exe');
+  write(steamExe, 'dummy');
+  const res = await firstrun.ensureDefaultProfile(env.paths, config, { steamExe });
+  assert.strictEqual(res.created, true);
+  assert.strictEqual(read(path.join(env.dataDir, 'Saved.default', 'SaveFiles', 'world.db')), 'SAVE-0509');
+  assert.strictEqual(fs.existsSync(path.join(env.content, '~Mods.default')), true);
+  assert.strictEqual(fs.readdirSync(path.join(env.content, '~Mods.default')).length, 0);
+  const def = config.profiles.find((p) => p.id === 'default');
+  assert.ok(def);
+  assert.strictEqual(def.name, 'SCUM default');
+  assert.strictEqual(def.noMods, true);
+  assert.strictEqual(def.exePath, path.normalize(path.resolve(steamExe)));
+
+  // Saved.default already exists: not a first run anymore.
+  const res2 = await firstrun.ensureDefaultProfile(env.paths, config);
+  assert.strictEqual(res2.created, false);
+  assert.strictEqual(config.profiles.filter((p) => p.id === 'default').length, 1);
+});
+
+test('adoptCurrentProfile copies live Saved and ~Mods into the new profile archives', async () => {
+  const env = setup('copy');
+  await firstrun.adoptCurrentProfile({ paths: env.paths, config: env.config, id: '2077' });
+  assert.strictEqual(read(path.join(env.dataDir, 'Saved.2077', 'SaveFiles', 'world.db')), 'SAVE-0509');
+  assert.strictEqual(read(path.join(env.content, '~Mods.2077', '0509.pak')), 'MOD-0509');
+  assert.strictEqual(read(path.join(env.dataDir, 'Saved', 'SaveFiles', 'world.db')), 'SAVE-0509');
+  assert.strictEqual(read(path.join(env.paks, '~Mods', '0509.pak')), 'MOD-0509');
+});
+
+test('findSteamExe returns the first existing candidate', () => {
+  const env = setup('copy');
+  const fakeSteam = path.join(env.root, 'Steam', 'steam.exe');
+  write(fakeSteam, 'dummy');
+  assert.strictEqual(
+    steam.findSteamExe([path.join(env.root, 'missing', 'steam.exe'), fakeSteam]),
+    path.normalize(path.resolve(fakeSteam))
+  );
+  assert.strictEqual(steam.findSteamExe([path.join(env.root, 'missing', 'steam.exe')]), '');
+});
+
+test('matchLiveMods treats an absent or empty live ~Mods as the no-mods state', async () => {
+  const env = setup('copy');
+  fs.rmSync(path.join(env.paks, '~Mods'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(env.content, '~Mods.default'), { recursive: true });
+  const profiles = env.config.profiles.concat([{ id: 'default', name: 'SCUM default', noMods: true }]);
+  const info = await modmatch.matchLiveMods(env.paths, profiles);
+  assert.strictEqual(info.live.exists, false);
+  const ids = info.matches.map((m) => m.id);
+  assert.ok(ids.includes('default'));
+  assert.ok(!ids.includes('8805'));
+  assert.strictEqual(info.matches[0].id, 'default');
+
+  // An empty live dir behaves the same way.
+  fs.mkdirSync(path.join(env.paks, '~Mods'), { recursive: true });
+  const info2 = await modmatch.matchLiveMods(env.paths, profiles);
+  assert.strictEqual(info2.live.exists, true);
+  assert.strictEqual(info2.live.files, 0);
+  assert.ok(info2.matches.some((m) => m.id === 'default'));
+});
+
+test('archiveFoldersForIds renames deleted profile folders with a .bak suffix', () => {
+  const env = setup('copy');
+  const saved = path.join(env.dataDir, 'Saved.2077');
+  const mods = path.join(env.content, '~Mods.2077');
+  write(path.join(saved, 'SaveFiles', 'world.db'), 'SAVE');
+  write(path.join(mods, 'mod.pak'), 'MOD');
+  write(path.join(env.dataDir, 'Saved.2077.bak', 'old.txt'), 'old');
+
+  const res = archiveFoldersForIds(env.paths, ['2077']);
+  assert.deepStrictEqual(res.errors, []);
+  assert.ok(res.archived.includes('Saved.2077.bak.2'));
+  assert.ok(res.archived.includes('~Mods.2077.bak'));
+  assert.strictEqual(fs.existsSync(saved), false);
+  assert.strictEqual(fs.existsSync(mods), false);
+  assert.strictEqual(read(path.join(env.dataDir, 'Saved.2077.bak.2', 'SaveFiles', 'world.db')), 'SAVE');
+  assert.strictEqual(read(path.join(env.dataDir, 'Saved.2077.bak', 'old.txt')), 'old');
+  assert.strictEqual(read(path.join(env.content, '~Mods.2077.bak', 'mod.pak')), 'MOD');
+});
+
+test('the outer game root is not scanned for extras', async () => {
+  const env = setup('copy');
+  const outerExtra = path.join(env.gameRoot, '0315ModBackups', 'backup.txt');
+  const outerExtra2 = path.join(env.gameRoot, '.scum-mod-launcher', 'state.txt');
+  write(outerExtra, 'backup-data');
+  write(outerExtra2, 'launcher-data');
+
+  let res = await run(env, '0509', '8805');
+  assert.strictEqual(res.ok, true, res.message);
+  const addDir = path.join(env.content, '~Add.0509');
+  assert.strictEqual(fs.existsSync(addDir), false);
+  assert.strictEqual(read(outerExtra), 'backup-data');
+  assert.strictEqual(read(outerExtra2), 'launcher-data');
+
+  res = await run(env, '8805', '0509');
+  assert.strictEqual(res.ok, true, res.message);
+  assert.strictEqual(read(outerExtra), 'backup-data');
+  assert.strictEqual(read(outerExtra2), 'launcher-data');
 });

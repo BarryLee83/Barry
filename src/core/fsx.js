@@ -223,6 +223,7 @@ async function isDirEmpty(p) {
     return items.length === 0;
   } catch (err) {
     if (err.code === 'ENOENT') return true;
+    if (err.code === 'ENOTDIR') return false;
     throw err;
   }
 }

@@ -2,7 +2,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { mkdirpSync, existsSync } = require('./fsx');
+const { mkdirpSync, existsSync, renameSync } = require('./fsx');
+const extras = require('./extras');
 
 const SCHEMA_VERSION = 1;
 const THEMES = ['cyberpunk', 'apple', 'classic'];
@@ -28,6 +29,7 @@ function defaultConfig() {
     activeSource: null,
     window: { width: 1200, height: 780, maximized: false },
     onboardingDone: false,
+    initialProfilePending: false,
   };
 }
 
@@ -50,6 +52,7 @@ function cleanProfile(raw, usedIds) {
     workDir: cleanString(raw.workDir, 1024),
     commandLineKeyword: cleanString(raw.commandLineKeyword, 200),
     noMods: !!raw.noMods,
+    extraPaths: extras.cleanExtraPaths(raw.extraPaths),
     autoDiscovered: !!raw.autoDiscovered,
   };
   return profile;
@@ -78,6 +81,7 @@ function validateConfig(input) {
   cfg.window.height = Math.max(660, Number(cfg.window.height) || 780);
   cfg.window.maximized = !!cfg.window.maximized;
   cfg.onboardingDone = !!raw.onboardingDone;
+  cfg.initialProfilePending = !!raw.initialProfilePending;
 
   const used = new Set();
   cfg.profiles = Array.isArray(raw.profiles)
@@ -146,10 +150,12 @@ function buildPaths(config) {
   const gameRoot = config.gameRoot ? path.resolve(config.gameRoot) : '';
   const scumDataDir = config.scumDataDir ? path.resolve(config.scumDataDir) : '';
   const contentDir = gameRoot ? path.join(gameRoot, 'SCUM', 'Content') : '';
+  const scumDir = contentDir ? path.dirname(contentDir) : '';
   const paksDir = contentDir ? path.join(contentDir, 'Paks') : '';
   return {
     gameRoot,
     scumDataDir,
+    scumDir,
     contentDir,
     paksDir,
     savedLive: scumDataDir ? path.join(scumDataDir, 'Saved') : '',
@@ -157,6 +163,7 @@ function buildPaths(config) {
     savedTrash: scumDataDir ? path.join(scumDataDir, '.switcher-trash') : '',
     modsLive: paksDir ? path.join(paksDir, '~Mods') : '',
     modsProfile: (id) => (contentDir ? path.join(contentDir, `~Mods.${id}`) : ''),
+    addProfile: (id) => (contentDir ? path.join(contentDir, `~Add.${id}`) : ''),
     modsTrash: contentDir ? path.join(contentDir, '.switcher-trash') : '',
   };
 }
@@ -193,6 +200,34 @@ function discoverExistingIds(paths) {
   return Array.from(found.values()).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/**
+ * Rename Saved.<id> and ~Mods.<id> to *.bak so deleted profiles are not
+ * discovered again. Existing .bak names are not overwritten; a numeric suffix
+ * is added instead.
+ */
+function archiveFoldersForIds(paths, ids) {
+  const wanted = new Set((ids || []).map((x) => String(x)));
+  const discovered = discoverExistingIds(paths).filter((d) => wanted.has(d.id));
+  const archived = [];
+  const errors = [];
+  for (const d of discovered) {
+    const dirs = [paths.savedProfile(d.id), paths.modsProfile(d.id)];
+    for (const src of dirs) {
+      if (!src || !existsSync(src)) continue;
+      let dest = `${src}.bak`;
+      let n = 2;
+      while (existsSync(dest)) dest = `${src}.bak.${n++}`;
+      try {
+        renameSync(src, dest);
+        archived.push(path.basename(dest));
+      } catch (err) {
+        errors.push({ path: src, message: err.message });
+      }
+    }
+  }
+  return { archived, errors };
+}
+
 function mergeDiscoveredProfiles(config, discovered) {
   const existing = new Set(config.profiles.map((p) => p.id.toLowerCase()));
   let added = 0;
@@ -206,6 +241,7 @@ function mergeDiscoveredProfiles(config, discovered) {
       workDir: '',
       commandLineKeyword: '',
       noMods: false,
+      extraPaths: [],
       autoDiscovered: true,
     });
     existing.add(d.id.toLowerCase());
@@ -228,4 +264,5 @@ module.exports = {
   isValidProfileId,
   discoverExistingIds,
   mergeDiscoveredProfiles,
+  archiveFoldersForIds,
 };
